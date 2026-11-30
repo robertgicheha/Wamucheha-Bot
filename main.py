@@ -54,6 +54,7 @@ from reporting.session_report import SessionReporter
 from reporting.trade_digest import TradeDigest
 from core import demo_evaluation
 from core.single_instance import acquire_lock
+from core.healthcheck import Pinger
 from core.market_intelligence import MarketIntelligence
 
 load_dotenv()
@@ -550,6 +551,9 @@ def main():
     install_error_capture()
     heartbeat.beat(health="starting", force=True)
 
+    pinger = Pinger(os.environ.get("ENGINE_HEALTHCHECK_URL"))
+    mt5_expected = bool(mt5_login) and venue_enabled("mt5")     # also unhealthy if it never connected
+
     last_retrain_check = 0
     news = None            # news sentiment (NewsAPI) was removed; the strategy runs without it
 
@@ -707,6 +711,8 @@ def main():
                 executors["mt5"].ensure_connected()
             except Exception as e:
                 print(f"MT5 reconnect error: {e}")
+        # Outside monitor: pings stop if the process or machine dies, hangs, or loses MT5.
+        pinger.beat(not mt5_expected or ("mt5" in executors and executors["mt5"].healthy()))
 
         # Also while halted: broker-side stops can fire at any time and must be counted.
         for ex in executors.values():

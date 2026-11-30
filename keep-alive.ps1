@@ -4,16 +4,24 @@
 #   .\keep-alive.ps1 -Bot gold                 # daily gold bot, dry-run (no orders)
 #   .\keep-alive.ps1 -Bot gold -SendOrders     # real orders; the bot refuses non-demo accounts
 #   .\keep-alive.ps1 -Bot engine               # 15-minute engine (mode comes from .env)
+#   .\install-startup.ps1                      # start both again after every sign-in (reboots)
 # Run one window per bot, and start each bot only this way: a Stop or Restart from the
 # dashboard ends this supervision, and a bot started from the dashboard is not supervised.
 param(
     [Parameter(Mandatory)][ValidateSet("gold", "engine")][string]$Bot,
-    [switch]$SendOrders
+    [switch]$SendOrders,
+    [switch]$AtStartup   # used by the logon task: a bot you stopped on purpose stays stopped
 )
 Set-Location $PSScriptRoot
 $python = "$PSScriptRoot\.venv\Scripts\python.exe"
 if (-not (Test-Path $python)) { throw "No virtual environment at $python" }
 New-Item -ItemType Directory -Force "$PSScriptRoot\data\logs" | Out-Null
+$stopped = "$PSScriptRoot\data\logs\keep-alive-$Bot.stopped"
+if ($AtStartup -and (Test-Path $stopped)) {
+    Write-Host "$Bot was stopped on purpose, so it is not started. Run .\keep-alive.ps1 -Bot $Bot to start it again."
+    return
+}
+Remove-Item $stopped -ErrorAction SilentlyContinue
 $env:PYTHONUTF8 = "1"   # redirected output would otherwise fail on non-ASCII characters
 
 if ($Bot -eq "gold") {
@@ -34,6 +42,7 @@ while ($true) {
     cmd /c "`"$python`" -u $arguments >> `"$log`" 2>&1"
     $code = $LASTEXITCODE
     if ($code -eq 0) {
+        Set-Content $stopped (Get-Date -Format s)
         Write-Host "$(Get-Date -Format s) $Bot stopped on purpose; not restarting."
         break
     }

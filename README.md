@@ -56,6 +56,22 @@ Edit `.env`. At minimum, fill in:
   Leave `MT5_RPC_HOST` empty on Windows. If several MT5 terminals are installed, set
   `MT5_TERMINAL_PATH` to the one you use.
 
+### Windows server (24/7)
+Run natively, not in Docker: MT5 does not work in this project's Docker setup.
+
+1. If another bot runs on the same server, give each one its **own MT5 account and its own MT5
+   installation** (separate folder), and set each `MT5_TERMINAL_PATH` accordingly.
+2. Know what will trade: `MT5_DEMO_ORDERS=true` makes the engine send orders to the MT5 demo
+   account even with `LIVE_TRADING=false`. The gold bot sends orders only with `-SendOrders`.
+3. Stop the copies on your old computer first, including `docker compose stop engine`. Copy `.env`
+   and any `data/` history you want to keep; Docker keeps its data in volumes, not in this folder.
+4. `.\install-startup.ps1` (add `-GoldSendOrders` for demo gold orders) starts the engine and gold
+   bot under `keep-alive.ps1` at every sign-in. A bot you stopped on purpose stays stopped.
+   After a reboot **you must be signed in**. Disconnect Remote Desktop; do not sign out.
+   The dashboard is not included: start it with `start-dashboard.ps1`.
+5. Optional: set `ENGINE_HEALTHCHECK_URL` and `GOLD_HEALTHCHECK_URL` in `.env`, one monitor check
+   each. A deliberate stop also stops the pings, so pause the check first.
+
 **MT5 prerequisites (Windows):** install the MetaTrader 5 desktop app, open a **demo** account in it
 (File -> Open an Account) and confirm it connects (green bars, bottom right) *before* starting the bot.
 The `MetaTrader5` Python package only works on Windows, so the engine must run natively on Windows

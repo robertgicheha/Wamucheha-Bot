@@ -11,7 +11,8 @@ Control (the admin dashboard does this for you):
   data/fx_trend.KILL  -> flatten this bot's positions, then exit
 
 Env: MT5_LOGIN, MT5_PASSWORD, MT5_SERVER (same as the main bot),
-     TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (optional alerts).
+     TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID (optional alerts),
+     GOLD_HEALTHCHECK_URL (optional outside monitor: alerts you when this bot goes silent).
 Logs: data/logs/fx_trend.log (INFO+), data/logs/fx_trend_errors.log (WARNING+).
 """
 import argparse
@@ -32,6 +33,7 @@ sys.path.append(str(ROOT))
 from core import auto_train
 from core.fx_trend_broker import MT5Broker
 from core.fx_trend_runner import FxTrendRunner, RunnerConfig
+from core.healthcheck import Pinger
 from core.single_instance import acquire_lock
 from strategy.fx_trend import TrendParams
 
@@ -149,6 +151,7 @@ def main():
     notify(msg)
     runner._event("lifecycle", msg)
     last_error = ("", 0.0)
+    pinger = Pinger(None if args.once else os.environ.get("GOLD_HEALTHCHECK_URL"))
     try:
         broker.ensure_ready()      # remember which account we started on
         while True:
@@ -176,6 +179,7 @@ def main():
                 tmp.replace(hb)
             except OSError as e:
                 log.warning("heartbeat not written: %s", e)
+            pinger.beat(result.get("skipped") != "error")
             if result.get("skipped") == "kill_switch" or args.once:
                 break
             trainer.poll()      # starts or collects a background retraining run when one is due

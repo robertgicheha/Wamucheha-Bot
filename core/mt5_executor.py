@@ -78,6 +78,15 @@ class MT5Executor:
         logger.warning("MT5 not answering, reconnecting")
         return self.connect()
 
+    def healthy(self) -> bool:
+        """For the outside heartbeat: terminal online and still on the configured account."""
+        try:
+            mt5 = get_mt5()
+            term = mt5.terminal_info()
+            return bool(term) and bool(getattr(term, "connected", True)) and not self._account_problem(mt5)
+        except Exception:
+            return False
+
     def _account_problem(self, mt5) -> str:
         """Why an order must NOT be sent to the account the terminal is on right now, or ''.
         The terminal is shared and can be switched to another (real money) account while
