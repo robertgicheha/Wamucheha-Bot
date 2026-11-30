@@ -3,13 +3,17 @@ from datetime import date, datetime, timezone
 
 import yaml
 
-from stock_analysis import analytics, fundamentals, history, metrics, nse, screener, screens, us
+from stock_analysis import (analytics, forecast, fundamentals, history, intelligence, metrics, nse, risk as risk_tools,
+                            screener, screens, us)
 from stock_analysis.storage import ROOT
 
 CONFIG_PATH = ROOT / "config" / "stocks.yaml"
 MARKETS = ("nse", "us")
 ANALYSIS_BARS = 1260      # scores and the outlook look at the last five years
 INTRADAY_RANGES = ("1d", "5d")
+BENCHMARK = "SPY"         # US securities are compared with the S&P 500 fund
+MAX_COMPARE = 6
+_forecast_cache: dict = {}
 
 
 def load_config() -> dict:
@@ -159,8 +163,15 @@ def market_view(market: str, risk: str = "balanced", live: bool = False) -> dict
     meta["fundamentals_waiting"] = waiting
     meta["refreshing"] = market == "us" and us.busy()
 
+    peers = intelligence.peer_medians(rows)
+    for row in rows:
+        row["score"] = intelligence.scorecard(row, peers)
+
     lists = analytics.picks(rows)
     lists["best_stocks"] = screen
+    rated = sorted((r for r in rows if r["score"]["overall"] is not None),
+                   key=lambda r: (-r["score"]["overall"], r["symbol"]))
+    lists["top_rated"] = [r["symbol"] for r in rated if r["score"]["label"] == "Favourable"][:10]
     return {"market": market, "risk": risk, "meta": meta, "rows": rows, "picks": lists,
             "screens": screens.run(rows, market),
             "insights": screener.market_insights(rows, "NSE" if market == "nse" else "US", meta["currency"]),
@@ -297,3 +308,113 @@ def news(market: str, symbol: str) -> dict:
     except Exception as e:
         raise LookupError(f"no news for {symbol}: {str(e)[:120]}")
     return {"items": items, "note": "" if items else "No recent headlines."}
+
+
+# ---------- analysis, forecast and comparison ----------
+def _price_history(market: str, symbol: str) -> tuple:
+    """(series with the best closes for analysis, latest quoted price)."""
+    if market == "us":
+        s = _us_series(symbol)
+        return {"dates": s["dates"], "close": s["adj"], "quoted": s["close"], "high": s["high"],
+                "low": s["low"]}, s["close"][-1]
+    recorded = history.load_all().get(symbol)
+    quote = next((x for x in nse.get_quotes()["stocks"] if x["symbol"] == symbol), None)
+    if not recorded and not quote:
+        raise LookupError(f"no NSE data for {symbol}")
+    s = recorded or {"dates": [], "close": []}
+    return {"dates": s["dates"], "close": s["close"], "quoted": s["close"]}, \
+        quote["price"] if quote else s["close"][-1]
+
+
+def _forecast(key: tuple, dates: list, closes: list, price: float) -> dict:
+    """Cached until the history or the price changes: the replay of past forecasts is the slow part."""
+    stamp = (len(closes), dates[-1] if dates else "", round(price, 4))
+    hit = _forecast_cache.get(key)
+    if hit and hit[0] == stamp:
+        return hit[1]
+    result = forecast.forecast(dates, closes, price)
+    if len(_forecast_cache) > 200:
+        _forecast_cache.clear()
+    _forecast_cache[key] = (stamp, result)
+    return result
+
+
+def forecast_view(market: str, symbol: str) -> dict:
+    _check(market)
+    symbol = _symbol(market, symbol)
+    series, price = _price_history(market, symbol)
+    result = _forecast((market, symbol), series["dates"], series["close"], price)
+    recent = [{"time": d, "value": round(v, 4)} for d, v in
+              zip(series["dates"][-252:], series["quoted"][-252:])]
+    note = ("" if market == "us" else "NSE history is only what this bot recorded or you imported "
+            "(python -m scripts.run_stock_analysis --import-csv history.csv); splits are not adjusted.")
+    return {"symbol": symbol, "history": recent, "note": note, "disclaimer": analytics.DISCLAIMER, **result}
+
+
+def _peers(market: str, config: dict, rows: list | None = None) -> dict:
+    if rows is None:
+        listed = universe(config)
+        figures, _ = fundamentals.us_many(list(listed))
+        rows = [{"kind": kind, "fund": figures.get(sym, {}),
+                 "sector": "ETF" if kind == "etf" else figures.get(sym, {}).get("sector") or "US stock"}
+                for sym, (_, kind) in listed.items()]
+    return intelligence.peer_medians(rows)
+
+
+def analysis_view(market: str, symbol: str, risk: str = "balanced") -> dict:
+    """The assessment, risk measures and graph data for one security."""
+    _check(market, risk)
+    found = detail(market, symbol, risk)
+    row, symbol = found["row"], found["row"]["symbol"]
+    config = load_config()
+    peers = _peers(market, config, _nse_rows(config, risk)[0] if market == "nse" else None)
+    card = intelligence.scorecard(row, peers)
+    series, price = _price_history(market, symbol)
+    closes, dates = series["close"], series["dates"]
+    predicted = _forecast((market, symbol), dates, closes, price)
+    against = backtest = None
+    if market == "us" and symbol != BENCHMARK:
+        try:
+            bench = _us_series(BENCHMARK)
+            against = risk_tools.versus(series, {"dates": bench["dates"], "close": bench["adj"]}, BENCHMARK)
+        except LookupError:
+            pass            # the comparison is optional; everything else still stands
+    if closes:
+        backtest = risk_tools.trend_backtest(dates, closes)
+    return {"symbol": symbol, "scorecard": card,
+            "report": intelligence.report(row, card, predicted, against, backtest),
+            "periods": risk_tools.by_period(closes),
+            "indicators": risk_tools.indicator_series(dates, closes) if len(closes) >= 30 else None,
+            "histogram": risk_tools.histogram(closes),
+            # Levels are compared with the quoted price, so they use quoted figures.
+            "levels": risk_tools.levels(series["quoted"], series.get("high"), series.get("low"))
+            if series["quoted"] else [],
+            "versus": against, "backtest": backtest, "bars": len(closes), "disclaimer": analytics.DISCLAIMER}
+
+
+def compare_view(market: str, symbols: str, weights: str = "") -> dict:
+    """2 to 6 securities side by side, and as one weighted portfolio."""
+    _check(market)
+    names = list(dict.fromkeys(_symbol(market, s) for s in symbols.split(",") if s.strip()))
+    if not 2 <= len(names) <= MAX_COMPARE:
+        raise ValueError(f"choose between 2 and {MAX_COMPARE} different symbols")
+    given = [w.strip() for w in weights.split(",") if w.strip()]
+    try:
+        values = [float(w) for w in given] if given else [1.0] * len(names)
+    except ValueError:
+        raise ValueError("weights must be numbers") from None
+    if len(values) != len(names) or not all(0 < v < 1e9 for v in values):
+        raise ValueError("give one positive weight for each symbol, or none")
+    series = {}
+    for name in names:
+        history_, _ = _price_history(market, name)
+        series[name] = {"dates": history_["dates"], "close": history_["close"]}
+    result = risk_tools.portfolio(series, dict(zip(names, values)))
+    if result is None:
+        short = ", ".join(f"{n} ({len(s['dates'])} days)" for n, s in series.items())
+        raise LookupError(f"these securities share fewer than 60 days of history: {short}")
+    curve = result.pop("curve")
+    # The portfolio is forecast as one series, so the way its holdings move together is kept.
+    predicted = _forecast((market, "portfolio", tuple(names), tuple(values)), curve["dates"], curve["close"], 100.0)
+    return {**result, "forecast": predicted, "disclaimer": analytics.DISCLAIMER}
+

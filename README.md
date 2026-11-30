@@ -431,6 +431,27 @@ a real exit path — not a claim that it beats the market.
 - `docs/COMMON_MISTAKES.md` — real failure modes and how this system avoids them
 - `docs/ARCHITECTURE.md` — full system design, backup strategy, failover
 
+## Stocks & ETFs (research only: places no orders)
+
+In `/admin`, open **Stocks & ETFs**.
+
+- **Lists:** screeners, bot pick lists, a **Scorecard** column tab, charts and a heat map.
+- **Compare & portfolio:** 2 to 6 symbols with optional weights: returns, risk, correlation and a portfolio forecast.
+- **Each security:** **Assessment** (scored on trend, momentum, valuation, business quality and price safety, with
+  the reason for every point), **Forecast** (1 month to 1 year price ranges and odds), **Graphs & risk**
+  (indicators, drawdown, comparison with SPY, a 200-day trend backtest), plus financials, news and dividends.
+
+**Reading the forecast.** The ranges are replayed on past dates and the page shows how often they held. The
+up/down model is marked "no demonstrated edge" unless it beats guessing the usual outcome on unseen data; do not
+act on it when it is marked that way. Scores describe a security today. None of this predicts returns.
+
+**Kenya (NSE)** has no history feed, and a forecast needs at least 253 trading days. Import older closes with
+`python -m scripts.run_stock_analysis --import-csv history.csv` (columns `date,symbol,close[,volume]`), and
+schedule `python -m scripts.run_stock_analysis --market nse` on weekdays after 15:30 East Africa Time.
+Prices are not adjusted for splits or bonus issues.
+
+---
+
 ## Not financial advice
 This is engineering scaffolding, not investment advice. You are responsible for
 regulatory compliance in your jurisdiction (in Kenya: Capital Markets Authority

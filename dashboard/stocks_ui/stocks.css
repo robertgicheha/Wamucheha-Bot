@@ -119,7 +119,8 @@ body.stocks-mode .ticker,body.stocks-mode #modebar:not(.live):not(.kill){display
 .sx-cap{font-size:10px;font-weight:700;background:rgba(124,77,255,.22);color:#a98bff;border-radius:4px;padding:2px 6px;margin-left:8px;vertical-align:middle}
 .sx-about{max-width:900px;line-height:1.65;color:var(--mute)}
 .sx-kv{width:100%;border-collapse:collapse;font-size:13px}
-.sx-kv td{padding:7px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+.sx-kv{table-layout:fixed}
+.sx-kv td{padding:7px 4px;border-bottom:1px solid var(--line);vertical-align:top;white-space:normal}
 .sx-kv td:first-child{color:var(--mute);width:46%}
 .sx-kv td:last-child{text-align:right;overflow-wrap:anywhere}
 .sx-news a{display:block;padding:13px 4px;border-bottom:1px solid var(--line);color:var(--text);text-decoration:none}
@@ -140,6 +141,27 @@ body.stocks-mode .ticker,body.stocks-mode #modebar:not(.live):not(.kill){display
 .sx-counts{display:flex;justify-content:center;gap:24px;font-size:12px;color:var(--mute)}
 .sx-counts b{font-size:16px;color:var(--text);margin:0}
 .sx-seasons svg{width:100%;height:280px}
+
+/* forecast, assessment, graphs and comparison */
+.sx-card.wide{margin-top:14px}
+.sx-minichart{width:100%}
+.sx-charttitle{margin:0 0 6px}
+.sx-plain tbody tr{cursor:default}
+.sx-warnbox{border:1px solid var(--warn);border-radius:8px;padding:9px 12px;font-size:13px}
+.sx-verdict{border-left:4px solid var(--mute);padding:6px 10px;background:var(--panel2);font-size:13px}
+.sx-verdict.good{border-left-color:var(--ok)}.sx-verdict.none{border-left-color:var(--warn)}
+.sx-verdictbar{display:flex;gap:18px;align-items:center}
+.sx-verdictbar h2{margin:0}
+.sx-bigscore{font-size:54px;line-height:1}
+.sx-summary{max-width:900px;line-height:1.65}
+.sx-list{margin:0;padding-left:18px;font-size:13.5px;line-height:1.7}
+.sx-list.good li::marker{color:var(--ok)}.sx-list.bad li::marker{color:var(--bad)}
+.sx-histogram{display:flex;gap:2px;align-items:flex-end;height:150px}
+.sx-histogram i{flex:1;background:var(--mute);border-radius:2px 2px 0 0;min-height:1px}
+.sx-histogram i.pos{background:var(--ok)}.sx-histogram i.neg{background:var(--bad)}
+.sx-histaxis{display:flex;justify-content:space-between;font-size:11px;color:var(--mute);margin-top:4px}
+.sx-field{display:flex;flex-direction:column;gap:3px;font-size:11px;flex:1 1 220px;max-width:420px}
+.sx-corr{display:inline-block;min-width:44px;text-align:center;border-radius:4px;padding:2px 6px}
 
 @media (max-width:640px){
   .sx-bar input{flex:1 1 100%;min-width:0}

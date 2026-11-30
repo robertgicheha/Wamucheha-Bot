@@ -66,6 +66,21 @@ def intraday(symbol: str, market: str = "nse", range: str = "1d"):
     return _run(service.intraday, market, symbol, range)
 
 
+@router.get("/forecast")
+def forecast(symbol: str, market: str = "nse"):
+    return _run(service.forecast_view, market, symbol)
+
+
+@router.get("/analysis")
+def analysis(symbol: str, market: str = "nse", risk: str = "balanced"):
+    return _run(service.analysis_view, market, symbol, risk)
+
+
+@router.get("/compare")
+def compare(symbols: str, market: str = "us", weights: str = ""):
+    return _run(service.compare_view, market, symbols, weights)
+
+
 @router.get("/financials")
 def financials(symbol: str, market: str = "nse", quarterly: bool = False):
     return _run(service.financials, market, symbol, quarterly)

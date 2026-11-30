@@ -102,6 +102,7 @@ def analyze(closes: list, volumes: list | None = None) -> dict:
         return out
     year = closes[-252:]
     out.update({
+        "last": closes[-1],
         "ret_1w": _ret(closes, 5), "ret_1m": _ret(closes, 21), "ret_3m": _ret(closes, 63),
         "ret_6m": _ret(closes, 126), "ret_1y": _ret(closes, 252),
         "sma50": sma(closes, 50), "sma200": sma(closes, 200), "rsi14": rsi(closes),

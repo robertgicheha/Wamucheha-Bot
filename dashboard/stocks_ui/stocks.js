@@ -8,7 +8,8 @@ const REFRESH_MS = 60000, FILL_MS = 4000;
 const S = {market: "nse", kind: "all", filter: "all", colTab: "overview", view: "table", q: "", sort: null,
   data: null, at: 0, req: 0, busy: false,
   sym: null, detail: null, dtab: "overview", period: null, style: "area", showMA: false, showVol: true,
-  chart: null, quarterly: false, extra: {}, detailAt: 0, dreq: 0};
+  chart: null, charts: [], quarterly: false, extra: {}, detailAt: 0, dreq: 0,
+  cmp: {symbols: "", weights: "", result: null, error: "", loading: false, req: 0}};
 
 const root = $("#t-stocks");
 const h = (tag, cls_, ...kids) => { const e = document.createElement(tag); if (cls_) e.className = cls_; kids.flat().forEach(k => { if (k !== null && k !== undefined && k !== false) e.append(k); }); return e; };
@@ -26,6 +27,7 @@ const compact = v => has(v) ? new Intl.NumberFormat("en-US", {notation: "compact
 const pct = (v, d = 2) => has(v) ? fix(v, d) + "%" : DASH;
 const signed = (v, d = 2) => has(v) ? (v > 0 ? "+" : "") + fix(v, d) + "%" : DASH;
 const tone = v => !has(v) || v === 0 ? "" : v > 0 ? "sx-up" : "sx-down";
+const scoreTone = v => !has(v) ? "sx-mute" : v >= 62 ? "sx-up" : v < 42 ? "sx-down" : "";
 const ratingTone = v => /buy/i.test(v || "") ? "sx-up" : /sell/i.test(v || "") ? "sx-down" : "sx-mute";
 const withUnit = (text, unit) => text === DASH ? DASH : h("span", "", text, h("span", "sx-unit", unit));
 const span = (text, cls_) => h("span", cls_, text);
@@ -72,7 +74,9 @@ const ratio = (label, key) => C(label, "fund." + key, r => fix(r.fund[key]));
 const percent = (label, key) => C(label, "fund." + key, r => pct(r.fund[key]));
 const word = (label, path) => C(label, path, r => get(r, path) || DASH, {left: true, tone: r => ratingTone(get(r, path))});
 
+const score = (label, key) => C(label, "score." + key, r => has(get(r, "score." + key)) ? r.score[key] : DASH, {tone: r => scoreTone(get(r, "score." + key))});
 const TABLES = [
+  ["scorecard", "Scorecard", [score("Overall score", "overall"), C("View", "score.label", r => r.score.label, {left: true, tone: r => scoreTone(r.score.overall)}), score("Trend", "trend"), score("Momentum", "momentum"), score("Valuation", "value"), score("Quality", "quality"), score("Safety", "safety"), COL.price, COL.chg, COL.sector]],
   ["overview", "Overview", [perf("Perf % 1Y", "1y"), COL.price, COL.chg, COL.vol, COL.rel, COL.mcap, COL.pe, COL.eps, COL.epsg, COL.yld, COL.sector, COL.analyst]],
   ["performance", "Performance", [COL.price, COL.chg, perf("1W", "1w"), perf("1M", "1m"), perf("3M", "3m"), perf("6M", "6m"), perf("YTD", "ytd"), perf("1Y", "1y"), perf("5Y", "5y"), perf("All time", "all"), C("Volatility 1M", "metrics.volatility_1m", r => pct(r.metrics.volatility_1m)), C("Last 30 days", "metrics.perf.1m", r => spark(r.metrics.spark))]],
   ["technicals", "Technicals", [COL.price, COL.chg, word("Technical rating", "metrics.tech"), word("Moving averages", "metrics.tech_ma"), word("Oscillators", "metrics.tech_osc"), C("RSI (14)", "metrics.rsi", r => fix(r.metrics.rsi, 1)), COL.rel, C("52W high", "metrics.high_52w", r => fix(r.metrics.high_52w)), C("52W low", "metrics.low_52w", r => fix(r.metrics.low_52w)), C("Bot buy score", "analysis.buy_score", r => has(r.analysis.buy_score) ? r.analysis.buy_score : DASH)]],
@@ -86,6 +90,7 @@ const TABLES = [
 
 /* Bot pick lists (the module's own rules), shown as a second row of pills. */
 const PICKS = {
+  top_rated: ["Top rated", "top-rated securities", "Highest overall scorecard: trend, momentum, valuation, business quality and price safety, from fixed rules. It describes how each looks today and does not predict returns."],
   best_buy: ["Best buy", "best buys", "Trend, momentum and risk score of 65 or more, not overbought, with volatility of 40% a year or less. Needs 60 or more days of price history."],
   best_stocks: ["Best stocks to buy", "best stocks to buy", ""],
   likely_to_rise: ["Likely to rise", "stocks that rose most often after this set-up", "On past days with the same trend set-up these were higher 21 trading days later at least 55% of the time, and more often than on an average day. This is a past frequency, not a prediction. Needs about 16 months of history."],
@@ -93,7 +98,7 @@ const PICKS = {
 };
 const TITLES = {all: "all stocks", top_gainers: "top gainers today", biggest_losers: "biggest losers today", large_cap: "large-cap stocks", small_cap: "small-cap stocks", largest_employers: "stocks of the largest employers", high_dividend: "high-dividend stocks", net_income: "stocks with the highest net income", highest_cash: "stocks with the most cash", profit_per_employee: "stocks with the highest profit per employee", revenue_per_employee: "stocks with the highest revenue per employee", most_active: "most active stocks", unusual_volume: "stocks with unusual volume", most_volatile: "most volatile stocks", high_beta: "high-beta stocks", best_performing: "stocks with the best yearly performance", highest_revenue: "stocks with the highest revenue", most_expensive: "most expensive stocks", penny: "penny stocks", overbought: "overbought stocks", oversold: "oversold stocks", ath: "stocks at an all-time high", atl: "stocks at an all-time low", high_52w: "stocks at a 52-week high", low_52w: "stocks at a 52-week low"};
 /* The column the chart ranks by for each filter, and the table tab that shows it. */
-const RANK = {all: ["change_pct", "Day change %"], top_gainers: ["change_pct", "Day change %"], biggest_losers: ["change_pct", "Day change %"], large_cap: ["fund.market_cap", "Market value"], small_cap: ["fund.market_cap", "Market value"], largest_employers: ["fund.employees", "Employees", "profitability"], high_dividend: ["dividend.yield_pct", "Dividend yield %", "dividends"], net_income: ["fund.net_income", "Net income", "income"], highest_cash: ["fund.cash", "Cash", "balance"], profit_per_employee: ["fund.profit_per_employee", "Profit per employee", "profitability"], revenue_per_employee: ["fund.revenue_per_employee", "Revenue per employee", "profitability"], most_active: ["volume", "Volume"], unusual_volume: ["metrics.rel_vol", "Relative volume"], most_volatile: ["metrics.volatility_1m", "Volatility %", "performance"], high_beta: ["fund.beta", "Beta", "valuation"], best_performing: ["metrics.perf.1y", "1-year performance %"], highest_revenue: ["fund.revenue", "Revenue", "income"], most_expensive: ["price", "Price"], penny: ["price", "Price"], overbought: ["metrics.rsi", "RSI", "technicals"], oversold: ["metrics.rsi", "RSI", "technicals"], high_52w: ["metrics.perf.1y", "1-year performance %", "technicals"], low_52w: ["metrics.perf.1y", "1-year performance %", "technicals"], ath: ["metrics.perf.1y", "1-year performance %", "performance"], atl: ["metrics.perf.1y", "1-year performance %", "performance"], best_buy: ["analysis.buy_score", "Bot buy score"], best_stocks: ["change_pct", "Day change %"], likely_to_rise: ["analysis.outlook.edge_pct", "Edge over an average day %"], speculative: ["change_pct", "Day change %"]};
+const RANK = {all: ["change_pct", "Day change %"], top_gainers: ["change_pct", "Day change %"], biggest_losers: ["change_pct", "Day change %"], large_cap: ["fund.market_cap", "Market value"], small_cap: ["fund.market_cap", "Market value"], largest_employers: ["fund.employees", "Employees", "profitability"], high_dividend: ["dividend.yield_pct", "Dividend yield %", "dividends"], net_income: ["fund.net_income", "Net income", "income"], highest_cash: ["fund.cash", "Cash", "balance"], profit_per_employee: ["fund.profit_per_employee", "Profit per employee", "profitability"], revenue_per_employee: ["fund.revenue_per_employee", "Revenue per employee", "profitability"], most_active: ["volume", "Volume"], unusual_volume: ["metrics.rel_vol", "Relative volume"], most_volatile: ["metrics.volatility_1m", "Volatility %", "performance"], high_beta: ["fund.beta", "Beta", "valuation"], best_performing: ["metrics.perf.1y", "1-year performance %"], highest_revenue: ["fund.revenue", "Revenue", "income"], most_expensive: ["price", "Price"], penny: ["price", "Price"], overbought: ["metrics.rsi", "RSI", "technicals"], oversold: ["metrics.rsi", "RSI", "technicals"], high_52w: ["metrics.perf.1y", "1-year performance %", "technicals"], low_52w: ["metrics.perf.1y", "1-year performance %", "technicals"], ath: ["metrics.perf.1y", "1-year performance %", "performance"], atl: ["metrics.perf.1y", "1-year performance %", "performance"], best_buy: ["analysis.buy_score", "Bot buy score"], top_rated: ["score.overall", "Overall score", "scorecard"], best_stocks: ["change_pct", "Day change %"], likely_to_rise: ["analysis.outlook.edge_pct", "Edge over an average day %"], speculative: ["change_pct", "Day change %"]};
 
 /* ---------- list data ---------- */
 const bySymbol = () => Object.fromEntries(S.data.rows.map(r => [r.symbol, r]));
@@ -237,6 +242,7 @@ function renderBody() {
   const box = $("#sx-body"); if (!box || !S.data) return;
   const rows = filtered(), old = box.querySelector(".sx-scroll");
   const pos = old ? [old.scrollTop, old.scrollLeft] : null;
+  if (S.view === "compare") { box.replaceChildren(compareView()); drawCompare(); return; }
   if (!rows.length) { box.replaceChildren(h("div", "sx-empty", emptyMessage())); return; }
   box.replaceChildren(S.view === "heat" ? heatView(rows) : S.view === "charts" ? chartsView(rows) : tableView(rows));
   const now = box.querySelector(".sx-scroll");
@@ -279,7 +285,7 @@ function renderList() {
   const parts = [toolbar(), ...pillRow(), heading()];
   if (!S.data) parts.push(h("div", "sx-empty", S.market === "us" ? "Loading US prices and full price history. The first load can take up to a minute…" : "Loading NSE prices…"));
   else {
-    const views = h("div", "sx-group", [["table", "Table"], ["charts", "Charts"], ["heat", "Heat map"]].map(([k, n]) => btn(n, "sx-btn" + (S.view === k ? " on" : ""), () => { S.view = k; renderList(); })));
+    const views = h("div", "sx-group", [["table", "Table"], ["charts", "Charts"], ["heat", "Heat map"], ["compare", "Compare & portfolio"]].map(([k, n]) => btn(n, "sx-btn" + (S.view === k ? " on" : ""), () => { S.view = k; renderList(); })));
     const tabs = h("div", "sx-tabs", TABLES.map(([k, n]) => btn(n, S.colTab === k && S.view === "table" ? "on" : "", () => { S.colTab = k; S.view = "table"; S.sort = null; renderList(); })), views);
     const body = h("div"); body.id = "sx-body";
     parts.push(statusLine(), tabs, body, h("p", "sx-note", S.data.disclaimer + " D = delayed prices."));
@@ -295,7 +301,8 @@ async function loadList(live) {
   try {
     const d = await api(`/stocks/market?market=${market}&risk=${risk()}${live ? "&live=true" : ""}`);
     if (req !== S.req || market !== S.market) return;     // a newer request replaced this one
-    S.data = d; S.at = Date.now(); renderList();
+    S.data = d; S.at = Date.now();
+    if (!(S.view === "compare" && !S.sym && $("#sx-compare"))) renderList();
   } catch (e) {
     if (req === S.req && e.message !== "unauthorized") { toast("Stocks: " + e.message); S.at = Date.now(); }
   } finally { if (req === S.req) S.busy = false; }
@@ -303,6 +310,7 @@ async function loadList(live) {
 function setMarket(m) {
   if (m === S.market && !S.sym) return;
   S.market = m; S.data = null; S.sort = null; S.sym = null; S.q = ""; setHash();
+  S.cmp = {symbols: "", weights: "", result: null, error: "", loading: false, req: S.cmp.req + 1};
   renderList(); loadList();
 }
 
@@ -369,14 +377,16 @@ function renderDetail() {
   if (!S.detail) return;
   destroyChart();
   const isEtf = S.detail.row.kind === "etf";
-  const tabs = [["overview", "Overview"], ["financials", isEtf ? "Holdings" : "Financials"], ["news", "News"], ["technicals", "Technicals"], ["seasonals", "Seasonals"], ["dividends", "Dividends"], ["analysis", "Bot analysis"]];
+  const tabs = [["overview", "Overview"], ["analysis", "Assessment"], ["forecast", "Forecast"], ["graphs", "Graphs & risk"], ["financials", isEtf ? "Holdings" : "Financials"], ["news", "News"], ["technicals", "Technicals"], ["seasonals", "Seasonals"], ["dividends", "Dividends"]];
   const content = h("div"); content.id = "sx-content";
   root.replaceChildren(crumbs(), liveBadge(), hero(), h("div", "sx-dtabs", tabs.map(([k, n]) => btn(n, S.dtab === k ? "on" : "", () => { S.dtab = k; renderDetail(); }))), content, h("p", "sx-note", S.detail.disclaimer));
-  ({overview: tabOverview, financials: tabFinancials, news: tabNews, technicals: tabTechnicals, seasonals: tabSeasonals, dividends: tabDividends, analysis: tabAnalysis})[S.dtab](content);
+  ({overview: tabOverview, forecast: tabForecast, graphs: tabGraphs, financials: tabFinancials, news: tabNews, technicals: tabTechnicals, seasonals: tabSeasonals, dividends: tabDividends, analysis: tabAnalysis})[S.dtab](content);
 }
 
 /* ----- overview: chart, period tiles, key stats ----- */
 function destroyChart() {
+  S.charts.forEach(c => { c.observer.disconnect(); c.api.remove(); });
+  S.charts = [];
   if (!S.chart) return;
   S.chart.observer.disconnect(); S.chart.api.remove(); S.chart = null;
 }
@@ -600,6 +610,12 @@ function tabDividends(box) {
 }
 
 function tabAnalysis(box) {
+  const top = h("div"), rules = h("div");
+  box.append(top, h("h2", "sx-section", "Rule details"), rules);
+  rulesCards(rules);
+  loadAnalysis(top, assessment);
+}
+function rulesCards(box) {
   const r = S.detail.row, a = r.analysis, o = a.outlook, grid = h("div", "sx-grid");
   if (a.enough_history) {
     grid.append(facts("Buy score", [["Score", a.buy_score + " / 100"], ["Why", a.buy_reasons.join(" · ")], ["Volatility (yearly)", pct(a.volatility_pct, 1)], ["Worst fall in the last year of data", pct(a.max_drawdown_1y_pct, 1)], ["Below that period's high", pct(a.from_high_pct, 1)]]));
@@ -608,6 +624,168 @@ function tabAnalysis(box) {
   if (has(r.match_score)) grid.append(facts("Sokowatch screener (profile fit)", [["Verdict", r.verdict], ["Match score", r.match_score + " / 100"], ["Why", r.match_reasons.join(" · ")], ["Stop-loss level (a risk rule, not a forecast)", "KES " + fix(r.stop_loss)]]));
   if (S.detail.speculative.length) grid.append(facts("Speculative: HIGH RISK", S.detail.speculative.map((t, i) => [String(i + 1), t])));
   box.append(grid);
+}
+
+/* ---------- graphs ---------- */
+const BLUE = "#2962ff", ORANGE = "#ff9800", PURPLE = "#ab47bc";
+/* A line chart in `parent`. Each line: {name, data, color, width, dashed, type: "histogram"|"area"}. */
+function lineChart(parent, lines, {height = 260, guides = [], percent = false, title} = {}) {
+  const box = h("div", "sx-minichart"); box.style.height = height + "px";
+  const legend = h("div", "sx-legend", lines.filter(l => l.name).map(l => { const sw = h("i"); sw.style.background = l.color; return h("span", "", sw, l.name); }));
+  parent.append(title ? h("h3", "sx-charttitle", title) : "", legend, box);
+  if (typeof LightweightCharts === "undefined") { box.textContent = "Chart library failed to load (needs internet access to cdn.jsdelivr.net)."; return; }
+  const chart = LightweightCharts.createChart(box, {width: box.clientWidth || 600, height,
+    layout: {background: {color: css("--bg")}, textColor: css("--mute")}, grid: {vertLines: {color: "transparent"}, horzLines: {color: css("--line")}},
+    rightPriceScale: {borderVisible: false}, timeScale: {borderVisible: false}, crosshair: {mode: 0}});
+  let first = null;
+  lines.forEach(l => {
+    const common = {priceLineVisible: false, lastValueVisible: !!l.label, title: l.label || ""};
+    if (percent) common.priceFormat = {type: "custom", formatter: v => v.toFixed(1) + "%"};
+    let s;
+    if (l.type === "histogram") s = chart.addHistogramSeries({...common, color: l.color});
+    else if (l.type === "area") s = chart.addAreaSeries({...common, lineColor: l.color, topColor: l.color + "10", bottomColor: l.color + "55", lineWidth: 1});
+    else s = chart.addLineSeries({...common, color: l.color, lineWidth: l.width || 2, lineStyle: l.dashed ? 2 : 0});
+    s.setData(l.data);
+    first = first || s;
+  });
+  guides.forEach(v => first && first.createPriceLine({price: v, color: css("--mute"), lineStyle: 2, lineWidth: 1, axisLabelVisible: true, title: ""}));
+  chart.timeScale().fitContent();
+  const observer = new ResizeObserver(() => box.clientWidth && chart.applyOptions({width: box.clientWidth}));
+  observer.observe(box);
+  S.charts.push({api: chart, observer});
+}
+const gridTable = (heads, rows) => h("div", "sx-scroll", h("table", "sx-table sx-plain", h("thead", "", h("tr", "", heads.map((t, i) => h("th", i ? "" : "l", t)))), h("tbody", "", rows.map(r => h("tr", "", r.map((v, i) => h("td", i ? "" : "l", v)))))));
+const bullets = (title, items, cls_, none) => card(title, items.length ? h("ul", "sx-list " + (cls_ || ""), items.map(t => h("li", "", t))) : h("p", "sx-mute", none));
+
+/* ----- forecast ----- */
+function fanChart(parent, f, history, currency) {
+  const band = (key, name, color, extra = {}) => ({name, color, data: f.projection.fan.map(p => ({time: p.time, value: p[key]})), ...extra});
+  lineChart(parent, [
+    ...(history ? [{name: "Actual price", color: css("--text"), data: history}] : []),
+    band("p95", "9 in 10 range", PURPLE, {width: 1, dashed: true, label: "95%"}), band("p75", "1 in 2 range", BLUE, {width: 1}),
+    band("p50", "Middle outcome", ORANGE, {width: 3, label: "Middle"}),
+    band("p25", "", BLUE, {width: 1}), band("p5", "", PURPLE, {width: 1, dashed: true, label: "5%"})], {height: 380});
+  parent.append(h("div", "sx-scroll", h("table", "sx-table sx-plain", h("thead", "", h("tr", "", ["Horizon", `Low (5%) ${currency}`, "25%", "Middle", "75%", "High (95%)", "Middle change", "Chance higher", "Chance of +10%", "Chance of ending 10% lower", "Chance of dipping 10% on the way"].map((t, i) => h("th", i ? "" : "l", t)))),
+    h("tbody", "", f.projection.horizons.map(z => h("tr", "", h("td", "l", z.label), [z.p5, z.p25, z.p50, z.p75, z.p95].map(v => h("td", "", fix(v))), h("td", tone(z.median_change_pct), signed(z.median_change_pct, 1)), [z.prob_up_pct, z.prob_gain_10_pct, z.prob_loss_10_pct, z.prob_dips_10_pct].map(v => h("td", "", pct(v, 0)))))))));
+}
+function forecastExtras(parent, f) {
+  const grid = h("div", "sx-grid");
+  const m = f.direction;
+  if (m) {
+    const verdict = h("p", "sx-verdict " + (m.has_edge ? "good" : "none"), m.verdict);
+    grid.append(card(`Up or down in ${m.horizon_days} trading days?`, verdict,
+      h("table", "sx-kv", h("tbody", "", [["Model's chance of a higher price", pct(m.prob_up_pct, 0) + (m.has_edge ? "" : " (not reliable)")], ["How often it has been higher anyway", pct(m.usual_up_pct, 0)], ["Model accuracy on unseen past data", pct(m.accuracy_pct, 1)], ["Accuracy of guessing the usual outcome", pct(m.naive_accuracy_pct, 1)], ["Skill over that guess (probability score)", signed(m.skill_pct, 1)], ["Separate past outcomes tested", m.independent_samples]].map(([k, v]) => h("tr", "", h("td", "", k), h("td", "", v))))),
+      h("p", "sx-mute", "What moves today's estimate: " + m.drivers.map(d => `${d.name} (${d.pushes})`).join(", ") + ".")));
+  } else grid.append(card("Up or down?", h("p", "sx-mute", "The direction model needs about four years of daily history.")));
+  grid.append(card("Has the range forecast been right?", ...(f.calibration.length
+    ? [...f.calibration.map(c => h("div", "", h("b", "", `${c.horizon_days === 21 ? "1-month" : "3-month"} forecasts: ${c.tests} past tests`),
+        h("p", "", c.verdict + "."), h("table", "sx-kv", h("tbody", "", [["Landed inside the 1-in-2 range (ideal 50%)", pct(c.inside_50_pct, 0)], ["Landed inside the 9-in-10 range (ideal 90%)", pct(c.inside_90_pct, 0)], ["Fell below it / rose above it (ideal 5% each)", `${pct(c.below_range_pct, 0)} / ${pct(c.above_range_pct, 0)}`], ["Middle forecast vs “no change” (above 0 is better)", signed(c.error_vs_no_change_pct, 1)]].map(([k, v]) => h("tr", "", h("td", "", k), h("td", "", v))))))),
+      h("p", "sx-mute", "Each test used only prices known on that date. Securities listed today are survivors, which flatters any past test.")]
+    : [h("p", "sx-mute", "Not enough history to test past forecasts: treat the ranges as unverified.")])));
+  parent.append(grid, h("p", "sx-note", f.method));
+}
+function tabForecast(box) {
+  lazy(box, "forecast", `/stocks/forecast?market=${S.market}&symbol=${encodeURIComponent(S.sym)}`, f => {
+    if (!f.available) { box.append(h("div", "sx-empty", f.reason + (f.note ? " " + f.note : ""))); return; }
+    box.append(h("p", "sx-warnbox", "A forecast of ranges and odds, not a price target. Real prices can land outside every line."));
+    fanChart(box, f, f.history, S.detail.row.currency);
+    box.append(h("p", "sx-note", `Volatility now ${pct(f.projection.volatility_now_pct, 0)} a year against ${pct(f.projection.volatility_long_pct, 0)} over the long run. Learned from ${f.projection.fit_days.toLocaleString()} days.`));
+    forecastExtras(box, f);
+    if (f.note) box.append(h("p", "sx-note", f.note));
+  });
+}
+
+/* ----- assessment ----- */
+function loadAnalysis(box, render) {
+  lazy(box, "analysisview", `/stocks/analysis?market=${S.market}&symbol=${encodeURIComponent(S.sym)}&risk=${risk()}`, d => render(box, d));
+}
+function assessment(box, d) {
+  const c = d.scorecard;
+  box.append(h("div", "sx-verdictbar", h("b", "sx-bigscore " + scoreTone(c.overall), has(c.overall) ? String(c.overall) : DASH),
+    h("div", "", h("h2", "", c.label), h("small", "sx-mute", `Scorecard out of 100 · ${c.coverage} of ${c.expected} measures have data`))),
+    h("div", "sx-summary", d.report.summary.map(t => h("p", "", t))));
+  box.append(h("div", "sx-grid", c.pillars.map(p => {
+    const fill = h("i", has(p.score) ? (p.score >= 62 ? "up" : p.score < 42 ? "down" : "") : ""); fill.style.width = (p.score || 0) + "%";
+    return card(`${p.label}: ${has(p.score) ? p.score : "no data"}`, h("div", "sx-track", fill),
+      h("table", "sx-kv", h("tbody", "", p.notes.map(n => h("tr", "", h("td", "", n.text), h("td", tone(n.points), (n.points > 0 ? "+" : "") + n.points))))));
+  })));
+  box.append(h("div", "sx-grid", bullets("Strengths", d.report.strengths, "good", "Nothing stands out."), bullets("Concerns", d.report.concerns, "bad", "Nothing stands out."), bullets("What would change the picture", d.report.watch, "", "No obvious trigger.")),
+    h("p", "sx-note", "Written by fixed rules from the figures on this page. The score describes today, not future returns."));
+}
+
+/* ----- graphs and risk ----- */
+function tabGraphs(box) { loadAnalysis(box, graphs); }
+function graphs(box, d) {
+  const x = d.indicators;
+  if (!x) { box.append(h("div", "sx-empty", `Graphs need at least 30 days of price history; ${d.bars} available.`)); return; }
+  const panel = () => { const e = h("div", "sx-card wide"); box.append(e); return e; };
+  lineChart(panel(), [{name: "Price (dividend-adjusted)", color: css("--text"), data: x.price}, {name: "20-day average", color: ORANGE, width: 1, data: x.bollinger.middle}, {name: "Bollinger bands", color: BLUE, width: 1, data: x.bollinger.upper}, {name: "", color: BLUE, width: 1, data: x.bollinger.lower}], {height: 340, title: "Price and Bollinger bands"});
+  if (x.rsi.length) lineChart(panel(), [{name: "RSI (14): above 70 stretched, below 30 oversold", color: PURPLE, data: x.rsi}], {height: 180, guides: [70, 30], title: "Relative strength"});
+  if (x.macd.line.length) lineChart(panel(), [{name: "Histogram", color: css("--mute"), type: "histogram", data: x.macd.histogram.map(p => ({...p, color: (p.value >= 0 ? css("--ok") : css("--bad")) + "99"}))}, {name: "MACD", color: BLUE, data: x.macd.line}, {name: "Signal", color: ORANGE, data: x.macd.signal}], {height: 200, title: "MACD"});
+  lineChart(panel(), [{name: "Fall from the highest price so far", color: css("--bad"), type: "area", data: x.drawdown}], {height: 180, percent: true, title: "Drawdown"});
+  if (x.volatility.length) lineChart(panel(), [{name: "Yearly volatility over the last 21 days", color: ORANGE, data: x.volatility}], {height: 180, percent: true, title: "How wild the price has been"});
+  if (d.versus) {
+    const v = d.versus, p = panel();
+    lineChart(p, [{name: S.sym, color: BLUE, data: v.relative.map(r => ({time: r.time, value: r.stock}))}, {name: v.benchmark + " (S&P 500 fund)", color: ORANGE, data: v.relative.map(r => ({time: r.time, value: r.benchmark}))}], {height: 280, percent: true, guides: [0], title: `Against ${v.benchmark}`});
+    p.append(h("p", "sx-note", `Beta ${fix(v.beta)} · correlation ${fix(v.correlation)} · ${signed(v.excess_1y_pct, 1)} points against ${v.benchmark} over 1 year · measured over ${v.days} days.`));
+  }
+  if (d.backtest) {
+    const b = d.backtest, p = panel();
+    lineChart(p, [{name: "Trend rule", color: BLUE, data: b.curve.map(r => ({time: r.time, value: r.rule}))}, {name: "Buy and hold", color: ORANGE, data: b.curve.map(r => ({time: r.time, value: r.hold}))}], {height: 280, percent: true, guides: [0], title: "Backtest: " + b.rule});
+    const rows = [["Total return", "total_return_pct", pct], ["Return a year", "cagr_pct", pct], ["Volatility", "volatility_pct", pct], ["Worst fall", "max_drawdown_pct", pct], ["Sharpe ratio", "sharpe", fix]];
+    p.append(gridTable(["Measure", "Trend rule", "Buy and hold"], rows.map(([n, k, show]) => [n, show(b.rule_result[k]), show(b.hold_result[k])])),
+      h("p", "sx-note", `${b.from} to ${b.to}. ${b.switches} switches at 0.10% each; invested ${pct(b.time_invested_pct, 0)} of the time; today the rule says ${b.invested_now ? "HOLD" : "CASH"}. Taxes are ignored and cash earns nothing. Past results are not a promise.`));
+  }
+  if (d.periods.length) {
+    const rows = [["Total return", "total_return_pct", pct], ["Return a year", "cagr_pct", pct], ["Volatility", "volatility_pct", pct], ["Worst fall", "max_drawdown_pct", pct], ["Sharpe ratio (cash at 0%)", "sharpe", fix], ["Sortino ratio", "sortino", fix], ["Bad day: 1 in 20 lose at least", "daily_var95_pct", pct], ["Average loss on those bad days", "daily_cvar95_pct", pct], ["Best day", "best_day_pct", pct], ["Worst day", "worst_day_pct", pct], ["Days up", "up_days_pct", pct]];
+    panel().append(h("h3", "", "Risk and return"), gridTable(["Measure", ...d.periods.map(p => p.period)], rows.map(([n, k, show]) => [n, ...d.periods.map(p => show(p[k]))])));
+  }
+  const grid = h("div", "sx-grid");
+  if (d.histogram.length) {
+    const top = Math.max(...d.histogram.map(b => b.days), 1);
+    grid.append(card("Size of daily moves (last 5 years)", h("div", "sx-histogram", d.histogram.map(b => { const bar = h("i", b.to <= 0 ? "neg" : b.from >= 0 ? "pos" : ""); bar.style.height = (b.days / top * 100) + "%"; bar.title = `${b.from}% to ${b.to}%: ${b.days} days`; return bar; })),
+      h("div", "sx-histaxis", span(pct(d.histogram[0].from, 1)), span("0%"), span(pct(d.histogram[d.histogram.length - 1].to, 1))), h("p", "sx-mute", "The largest 1% of moves are gathered in the end bars.")));
+  }
+  if (d.levels.length) grid.append(card("Price levels to watch", gridTable(["Level", S.detail.row.currency, "From today"], d.levels.map(l => [l.label, fix(l.price), signed(l.distance_pct, 1)])), h("p", "sx-mute", "Past highs, lows and averages. Descriptive only.")));
+  box.append(grid);
+}
+
+/* ----- compare and portfolio ----- */
+function compareView() {
+  const wrap = h("div"); wrap.id = "sx-compare";
+  if (!S.cmp.symbols) S.cmp.symbols = S.market === "us" ? "AAPL, MSFT, SPY" : "SCOM, EQTY, KCB";
+  const field = (key, label, hint) => { const e = h("input"); e.value = S.cmp[key]; e.placeholder = hint; e.setAttribute("aria-label", label); e.oninput = () => S.cmp[key] = e.value; e.onkeydown = ev => { if (ev.key === "Enter") runCompare(); }; return h("label", "sx-field", span(label, "sx-mute"), e); };
+  wrap.append(h("p", "sx-mute", "Enter 2 to 6 symbols. Add weights to test a portfolio (for example 50, 30, 20); leave blank for equal shares. The portfolio is rebalanced daily."),
+    h("div", "sx-bar", field("symbols", "Symbols", "AAPL, MSFT, SPY"), field("weights", "Weights (optional)", "equal"), btn(S.cmp.loading ? "Working…" : "Compare", "sx-btn on", runCompare)));
+  const out = h("div"); out.id = "sx-cmpout"; wrap.append(out);
+  return wrap;
+}
+async function runCompare() {
+  const c = S.cmp, req = ++c.req, tidy = t => t.split(/[\s,;]+/).filter(Boolean).join(",");
+  c.loading = true; c.error = ""; c.result = null; renderList();
+  try {
+    const d = await api(`/stocks/compare?market=${S.market}&symbols=${encodeURIComponent(tidy(c.symbols))}&weights=${encodeURIComponent(tidy(c.weights))}`);
+    if (req !== S.cmp.req) return;
+    c.result = d;
+  } catch (e) { if (req !== S.cmp.req) return; c.error = e.message; }
+  c.loading = false; renderList();
+}
+function drawCompare() {
+  const box = $("#sx-cmpout"), d = S.cmp.result;
+  if (!box) return;
+  if (S.cmp.error) { box.append(h("div", "sx-empty", S.cmp.error)); return; }
+  if (!d) { if (S.cmp.loading) box.append(h("div", "sx-empty", "Comparing…")); return; }
+  const panel = () => { const e = h("div", "sx-card wide"); box.append(e); return e; };
+  const shades = [BLUE, ORANGE, PURPLE, "#22ab94", "#f7525f", "#8c8c8c"];
+  lineChart(panel(), Object.entries(d.lines).map(([name, data]) => ({name, data, color: name === "Portfolio" ? css("--text") : shades[d.symbols.indexOf(name)], width: name === "Portfolio" ? 3 : 1})), {height: 360, percent: true, guides: [0], title: `Return from ${d.from} to ${d.to}`});
+  const rows = [["Total return", "total_return_pct", pct], ["Return a year", "cagr_pct", pct], ["Volatility", "volatility_pct", pct], ["Worst fall", "max_drawdown_pct", pct], ["Sharpe ratio", "sharpe", fix], ["1 day in 20 loses at least", "daily_var95_pct", pct]];
+  panel().append(h("h3", "", "Side by side"), gridTable(["Measure", ...d.symbols, "Portfolio"], [["Weight", ...d.weights_pct.map(w => pct(w, 1)), "100%"], ["Share of the portfolio's risk", ...d.risk_share_pct.map(w => pct(w, 1)), "100%"], ...rows.map(([n, k, show]) => [n, ...d.each.map(e => show(e[k])), show(d.combined[k])])]));
+  const heat = v => { const e = h("span", "sx-corr", fix(v)); if (has(v)) e.style.background = v >= 0 ? `rgba(41,98,255,${Math.abs(v) * .7})` : `rgba(255,152,0,${Math.abs(v) * .7})`; return e; };
+  panel().append(h("h3", "", "Do they move together?"), gridTable(["", ...d.symbols], d.symbols.map((s, i) => [s, ...d.correlation[i].map(heat)])), h("p", "sx-note", "1 means they move in step; near 0 means unrelated. Lower numbers diversify better, and correlations tend to rise in a crash."));
+  const p = panel(); p.append(h("h3", "", "Portfolio forecast (starting from 100)"));
+  if (d.forecast.available) { fanChart(p, d.forecast, null, "value"); forecastExtras(p, d.forecast); }
+  else p.append(h("p", "sx-mute", d.forecast.reason));
+  box.append(h("p", "sx-note", "Choosing holdings after seeing how they did makes any past result look better than you could have expected."));
 }
 
 /* ---------- live refresh ---------- */
@@ -651,6 +829,7 @@ setInterval(() => {
   refreshTradingStatus();
   if (S.busy) return;
   if (S.sym) { if (S.detail && Date.now() - S.detailAt >= REFRESH_MS) refreshDetail(); return; }
+  if (S.view === "compare") return;       // redrawing would interrupt typing
   const waiting = S.data && (S.data.meta.fundamentals_waiting || S.data.meta.refreshing);
   if (S.data && Date.now() - S.at >= (waiting ? FILL_MS : REFRESH_MS)) loadList(true);
 }, 1000);
