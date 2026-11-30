@@ -23,6 +23,7 @@ from pathlib import Path
 import requests
 
 from alerts import formatting as f
+from core.alert_queue import AlertQueue
 from core.log_redact import RedactingFilter
 
 logger = logging.getLogger("notifier")
@@ -707,6 +708,19 @@ class Notifier:
     def suppressed_counts() -> dict:
         return dict(_global_notifier._suppressed) if _global_notifier else {}
 
+    # Everything that goes over the network.
+    _NETWORK_SENDERS = ("notify_report", "_send_telegram", "_send_telegram_styled", "_send_discord",
+                        "_send_discord_embed", "_send_digest_discord", "_send_email")
+
+    def start_background_delivery(self) -> None:
+        """From now on alerts are queued and sent off the caller's thread. The engine turns
+        this on; scripts and tests keep sending directly."""
+        if getattr(self, "_alerts", None):
+            return
+        self._alerts = AlertQueue()
+        for name in self._NETWORK_SENDERS:
+            setattr(self, name, self._alerts.wrap(getattr(self, name)))
+
     def notify(self, event_type: str, message: str, priority: str = "normal",
                trade_data: dict = None):
         if self._should_suppress(event_type, message):
@@ -837,7 +851,7 @@ class Notifier:
                 msg["From"] = f"Wamucheha Bot <{cfg['address']}>"
                 msg["To"] = cfg["to"]
                 msg.attach(MIMEText(body, "html"))
-                with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"]) as server:
+                with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], timeout=20) as server:
                     server.ehlo()
                     server.starttls()
                     server.ehlo()
@@ -1893,7 +1907,7 @@ class Notifier:
         msg.attach(MIMEText(html, "html"))
 
         try:
-            with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"]) as server:
+            with smtplib.SMTP(cfg["smtp_host"], cfg["smtp_port"], timeout=20) as server:
                 server.ehlo()
                 server.starttls()
                 server.ehlo()

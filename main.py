@@ -52,6 +52,7 @@ from core.market_hours import market_is_open
 from reporting.hourly_report import HourlyReporter
 from reporting.session_report import SessionReporter
 from reporting.trade_digest import TradeDigest
+from core import demo_evaluation
 from core.market_intelligence import MarketIntelligence
 
 load_dotenv()
@@ -184,7 +185,8 @@ def get_strategy_signal(feed_router: FeedRouter, symbol: str, trading_balance: f
                          news_sentiment=None,
                          strategy_cfg: dict = None,
                          feature_store=None,
-                         signal_aggregator: SignalAggregator = None) -> dict | None:
+                         signal_aggregator: SignalAggregator = None,
+                         allow_risk_off: bool = False) -> dict | None:
     """Strategy signal with FeatureStore caching, ML filter, sentiment, regime
     adjustment, and (if signal_aggregator is passed) a category-level
     conflict veto. Routed through strategy.decision.evaluate() so this is
@@ -246,12 +248,7 @@ def get_strategy_signal(feed_router: FeedRouter, symbol: str, trading_balance: f
                signal.get("strategies", []))
 
     # Market regime filter: reduce confidence in risk-off environments
-    if market_regime and market_regime.get("regime") == "risk_off":
-        score = signal.get("score", 0)
-        if score < 0.7:
-            return None
-
-    return signal
+    return demo_evaluation.risk_off_filter(signal, market_regime, allow_risk_off)
 
 
 def mt5_account_is_demo(server: str = "") -> bool:
@@ -302,6 +299,7 @@ def sync_demo_balance(state, tolerance_pct: float = 0.5):
 
 def main():
     notifier = build_notifier()
+    notifier.start_background_delivery()     # a slow alert server must not delay trading
     state = StateManager(
         stake_amount=CONFIG["account"]["stake_amount"],
         initial_trading_balance=INITIAL_TRADING_BALANCE,
@@ -450,6 +448,10 @@ def main():
                     print(f"  Trading balance synced to the MT5 demo account: ${synced:,.2f}")
         else:
             print("  WARNING: MT5 connection failed")
+
+    if demo_evaluation.active(CONFIG["execution"], LIVE_TRADING, mt5_demo_orders):
+        print("  DEMO EVALUATION: MT5 demo entries are allowed on blocked markets and in risk-off. "
+              "Loss limits stay on. Live money is unaffected.")
 
     # Build unified market list
     all_markets = []
@@ -694,7 +696,7 @@ def main():
         risk_state = state.get_risk_state()
 
         if risk_state["trading_halted"]:
-            time.sleep(5)       # short, so a dashboard "resume" takes effect promptly
+            control_channel.wait(5)     # short, so a dashboard "resume" takes effect promptly
             continue
 
         now = time.time()
@@ -730,12 +732,14 @@ def main():
         # signal that persists would otherwise re-open the same trade each tick.
         open_keys = {(p["exchange"], p["symbol"]) for p in state.get_open_positions()}
         cooling_off = risk.loss_cooldown_remaining() > 0     # exits above still run
-        # Markets this engine watches and manages but must not open new trades on.
-        no_entry = set(CONFIG["execution"].get("no_new_entries") or [])
+        # On a broker-confirmed demo account, evaluation mode lifts the two entry filters.
+        evaluating = demo_evaluation.active(CONFIG["execution"], LIVE_TRADING, mt5_demo_orders and not forced_dry)
         for exchange_name, symbol in ([] if cooling_off else all_markets):
             executor = executors.get(exchange_name)
             if executor is None:
                 continue
+            # Markets this engine watches and manages but must not open new trades on.
+            no_entry = demo_evaluation.blocked_symbols(CONFIG["execution"], exchange_name, evaluating)
             if (exchange_name, symbol) in open_keys or symbol in no_entry:
                 continue
             if not market_is_open(exchange_name, symbol, executor):
@@ -753,6 +757,7 @@ def main():
                     strategy_cfg=CONFIG.get("strategy", {}),
                     feature_store=feature_store,
                     signal_aggregator=signal_aggregator,
+                    allow_risk_off=evaluating and exchange_name == "mt5",
                 )
 
                 if signal:
@@ -875,7 +880,7 @@ def main():
         except Exception as e:
             print(f"Position reconciliation error: {e}")
 
-        time.sleep(15)
+        control_channel.wait(15)    # same cycle length; a dashboard command cuts it short
 
 
 if __name__ == "__main__":

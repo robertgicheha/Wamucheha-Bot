@@ -4,7 +4,7 @@
 (() => {
 "use strict";
 
-const REFRESH_MS = 60000, FILL_MS = 5000;
+const REFRESH_MS = 60000, FILL_MS = 4000;
 const S = {market: "nse", kind: "all", filter: "all", colTab: "overview", view: "table", q: "", sort: null,
   data: null, at: 0, req: 0, busy: false,
   sym: null, detail: null, dtab: "overview", period: null, style: "area", showMA: false, showVol: true,
@@ -651,7 +651,7 @@ setInterval(() => {
   refreshTradingStatus();
   if (S.busy) return;
   if (S.sym) { if (S.detail && Date.now() - S.detailAt >= REFRESH_MS) refreshDetail(); return; }
-  const waiting = S.data && S.data.meta.fundamentals_waiting;
+  const waiting = S.data && (S.data.meta.fundamentals_waiting || S.data.meta.refreshing);
   if (S.data && Date.now() - S.at >= (waiting ? FILL_MS : REFRESH_MS)) loadList(true);
 }, 1000);
 

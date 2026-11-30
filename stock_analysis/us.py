@@ -9,6 +9,8 @@ import threading
 import time
 from datetime import date, timedelta
 
+from stock_analysis import snapshot
+
 SYMBOL_RE = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 CACHE_TTL = 900
 RETRY_SECONDS = 120
@@ -23,6 +25,10 @@ _cache: dict = {}      # symbol -> (fetched unix time, series)
 _failed: dict = {}     # symbol -> unix time before which it is not retried
 _live: dict = {}       # symbol -> unix time its latest bars were last refreshed
 _intraday: dict = {}   # (symbol, range) -> (unix time, points)
+_inflight: dict = {}   # symbol -> Event set when its download finishes
+_refreshing = 0        # latest-price refreshes under way
+_last_error = ""
+_restored = False
 
 
 def _download(symbols: list, period: str = "") -> dict:
@@ -55,34 +61,79 @@ def _download(symbols: list, period: str = "") -> dict:
     return out
 
 
-def get_series(symbols: list) -> tuple:
-    """(series by symbol, symbols served from an expired cache, error text)."""
-    error = ""
-    with _lock:
-        now = time.time()
-        due = [s for s in symbols
-               if (s not in _cache or now - _cache[s][0] >= CACHE_TTL) and now >= _failed.get(s, 0)]
-        if due:
+def _fetch(symbols: list) -> None:
+    """Downloads full histories (outside the lock) and releases anyone waiting for them."""
+    global _last_error
+    got, error = {}, ""
+    try:
+        try:
+            got = _download(symbols)
+        except Exception as e:
+            error = str(e)[:200]
+        missed = [s for s in symbols if s not in got]
+        if got and missed:      # a few tickers dropping out of a large batch is usually temporary
             try:
-                got = _download(due)
+                got.update(_download(missed))
             except Exception as e:
-                got, error = {}, str(e)[:200]
-            missed = [s for s in due if s not in got]
-            if got and missed:      # a few tickers dropping out of a large batch is usually temporary
-                try:
-                    got.update(_download(missed))
-                except Exception as e:
-                    error = str(e)[:200]
-            for s in due:
+                error = str(e)[:200]
+    finally:
+        with _lock:
+            now = time.time()
+            for s in symbols:
                 if s in got:
                     _cache[s] = (now, got[s])
                     _live[s] = now
                     _failed.pop(s, None)
                 else:
                     _failed[s] = now + RETRY_SECONDS
+                done = _inflight.pop(s, None)
+                if done:
+                    done.set()
+            _last_error = error
+    if len(got) > 1:            # a single looked-up ticker is not worth rewriting the whole file
+        snapshot.save(dict(_cache), HISTORY_START)
+
+
+def _restore() -> None:
+    """Once per run: bring back the histories saved by the last run (call with the lock held)."""
+    global _restored
+    if not _restored:
+        _restored = True
+        for symbol, entry in snapshot.load(HISTORY_START).items():
+            _cache.setdefault(symbol, entry)
+
+
+def get_series(symbols: list) -> tuple:
+    """(series by symbol, symbols served from an expired copy, error text).
+
+    Only a symbol with no data at all is waited for. An expired one is returned at once
+    and replaced in the background.
+    """
+    with _lock:
+        _restore()
+        now = time.time()
+        free = [s for s in symbols if s not in _inflight and now >= _failed.get(s, 0)]
+        missing = [s for s in free if s not in _cache]
+        expired = [s for s in free if s in _cache and now - _cache[s][0] >= CACHE_TTL]
+        others = [_inflight[s] for s in symbols if s in _inflight and s not in _cache]
+        for s in missing + expired:
+            _inflight[s] = threading.Event()
+    if expired:
+        threading.Thread(target=_fetch, args=(expired,), daemon=True).start()
+    if missing:
+        _fetch(missing)
+    for event in others:        # someone else is already downloading these
+        event.wait(120)
+    with _lock:
+        now = time.time()
         found = {s: _cache[s][1] for s in symbols if s in _cache}
         stale = [s for s in found if now - _cache[s][0] >= CACHE_TTL]
-    return found, stale, error
+        return found, stale, _last_error
+
+
+def busy() -> bool:
+    """True while newer prices are on the way."""
+    return bool(_inflight) or _refreshing > 0
 
 
 _BAR_KEYS = ("open", "high", "low", "close", "adj", "volume")
@@ -98,21 +149,36 @@ def merge_bars(series: dict, recent: dict) -> dict:
     return out
 
 
-def refresh_latest(symbols: list) -> None:
-    """Brings cached series up to the current price without re-downloading their history."""
+def refresh_latest(symbols: list, wait: bool = False) -> None:
+    """Brings cached series up to the current price without re-downloading their history.
+    With wait=False the caller is not held up: the new bars show on its next request."""
+    global _refreshing
     with _lock:
         now = time.time()
-        due = [s for s in symbols if s in _cache and now - _live.get(s, 0) >= LIVE_TTL]
+        due = [s for s in symbols if s in _cache and s not in _inflight and now - _live.get(s, 0) >= LIVE_TTL]
         if not due:
             return
         for s in due:
             _live[s] = now
-        try:
-            got = _download(due, "5d")
-        except Exception as e:
-            print(f"[stocks] live refresh failed: {e}")
-            return
+        _refreshing += 1
+    if wait:
+        _refresh(due)
+    else:
+        threading.Thread(target=_refresh, args=(due,), daemon=True).start()
+
+
+def _refresh(due: list) -> None:
+    global _refreshing
+    try:
+        got = _download(due, "5d")
+    except Exception as e:
+        print(f"[stocks] live refresh failed: {e}")
+        got = {}
+    with _lock:
+        _refreshing -= 1
         for s, recent in got.items():
+            if s not in _cache:
+                continue
             # A split rewrites history: if the overlap no longer lines up, download it all again.
             old = dict(zip(_cache[s][1]["dates"][-10:], _cache[s][1]["close"][-10:]))
             before = old.get(recent["dates"][0])

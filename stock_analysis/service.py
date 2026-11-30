@@ -1,5 +1,5 @@
 """Builds the market view and per-security detail for the admin console and the CLI."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import yaml
 
@@ -41,7 +41,23 @@ def nse_dividend(entry, price: float) -> dict | None:
             "source": "entered in config/stocks.yaml"}
 
 
+_NO_FIGURES: dict = {}
+_row_cache: dict = {}   # symbol -> (what the row was built from, the row)
+
+
 def _us_row(symbol: str, name: str, kind: str, series: dict, figures: dict) -> dict:
+    """Rebuilt only when its prices or figures change. Price updates replace the series and
+    figures objects rather than editing them, so identity is enough to notice."""
+    hit = _row_cache.get(symbol)
+    key = (name, kind, date.today())
+    if hit and hit[0][0] is series and hit[0][1] is figures and hit[0][2] == key:
+        return hit[1]
+    row = _build_us_row(symbol, name, kind, series, figures)
+    _row_cache[symbol] = ((series, figures, key), row)
+    return row
+
+
+def _build_us_row(symbol: str, name: str, kind: str, series: dict, figures: dict) -> dict:
     close, prev = series["close"][-1], series["close"][-2] if len(series["close"]) > 1 else None
     fund = {k: v for k, v in figures.items() if k != "about"}
     fund["all_time_high"], fund["all_time_low"] = round(max(series["high"]), 4), round(min(series["low"]), 4)
@@ -128,7 +144,7 @@ def market_view(market: str, risk: str = "balanced", live: bool = False) -> dict
             us.refresh_latest(list(listed))
         series, stale, error = us.get_series(list(listed))
         figures, waiting = fundamentals.us_many(list(series))
-        rows = [_us_row(sym, name, kind, series[sym], figures.get(sym, {}))
+        rows = [_us_row(sym, name, kind, series[sym], figures.get(sym, _NO_FIGURES))
                 for sym, (name, kind) in listed.items() if sym in series]
         missing = [s for s in listed if s not in series]
         notes = ([error] if error else []) + ([f"No data for: {', '.join(missing)}"] if missing else [])
@@ -141,6 +157,7 @@ def market_view(market: str, risk: str = "balanced", live: bool = False) -> dict
                         key=lambda r: (-r["analysis"]["buy_score"], r["symbol"]))
         screen = [r["symbol"] for r in ranked[:10]]
     meta["fundamentals_waiting"] = waiting
+    meta["refreshing"] = market == "us" and us.busy()
 
     lists = analytics.picks(rows)
     lists["best_stocks"] = screen
@@ -148,6 +165,20 @@ def market_view(market: str, risk: str = "balanced", live: bool = False) -> dict
             "screens": screens.run(rows, market),
             "insights": screener.market_insights(rows, "NSE" if market == "nse" else "US", meta["currency"]),
             "disclaimer": analytics.DISCLAIMER}
+
+
+def warm_up() -> None:
+    """Gets the US list ready before anyone opens the tab. The NSE feed is left alone:
+    its request quota is only spent when it is actually viewed."""
+    try:
+        config = load_config()
+        listed = list(universe(config))
+        if listed:
+            series, _, _ = us.get_series(listed)
+            fundamentals.us_many(list(series))
+            market_view("us", live=True)
+    except Exception as e:
+        print(f"[stocks] warm-up failed: {e}")
 
 
 def _candles(series: dict) -> list:
@@ -196,7 +227,7 @@ def detail(market: str, symbol: str, risk: str = "balanced", live: bool = False)
                 "source": quotes["source"], "exchange": "NSE Kenya"}
     else:
         if live:
-            us.refresh_latest([symbol])
+            us.refresh_latest([symbol], wait=True)      # one ticker is quick
         series = _us_series(symbol)
         figures = fundamentals.us_one(symbol)
         name, kind = _us_kind(config, symbol, figures)

@@ -1,19 +1,19 @@
 {
-  "ts": "2026-11-27T10:12:30+00:00",
+  "ts": "2026-11-30T06:09:47+00:00",
   "mode": "dry_run",
   "account": {
     "login": 591172,
     "server": "FusionMarkets-Demo",
-    "balance": 9929.96,
-    "equity": 9901.56,
-    "margin": 82.39,
-    "free_margin": 9819.17,
+    "balance": 9926.3,
+    "equity": 9926.22,
+    "margin": 23.59,
+    "free_margin": 9902.63,
     "currency": "USD",
     "leverage": 500
   },
   "positions": [],
   "floating_pnl": 0,
-  "last_bar": "2026-11-26",
+  "last_bar": "2026-11-27",
   "halted": false,
   "pairs": [
     "XAUUSD"

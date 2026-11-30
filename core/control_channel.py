@@ -58,6 +58,27 @@ def send_command(command: str, by: str = "dashboard", note: str = "", args: dict
     return payload
 
 
+def has_pending() -> bool:
+    try:
+        return any(CONTROL_DIR.glob("cmd_*.json"))
+    except OSError:
+        return False
+
+
+def wait(seconds: float, step: float = 1.0, sleep=time.sleep) -> bool:
+    """Pause between engine cycles, ending early (True) when a dashboard command arrives, so
+    that the kill switch or Pause is not held up by the rest of the pause. Always sleeps at
+    least one step, so a command file that cannot be removed cannot make the loop spin."""
+    remaining = seconds
+    while remaining > 0:
+        nap = min(step, remaining)
+        sleep(nap)
+        remaining -= nap
+        if has_pending():
+            return True
+    return False
+
+
 def poll_commands() -> list:
     """Consume and return pending commands, oldest first. Stale/invalid ones are dropped."""
     out = []

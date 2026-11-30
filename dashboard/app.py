@@ -34,6 +34,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.templating import Jinja2Templates
 from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 
 sys.path.append(str(Path(__file__).parent.parent))
 # Native runs (start-dashboard.ps1) have no docker env_file, so read .env like the engine
@@ -59,6 +60,19 @@ if _env_stake is not None:
         pass
 
 app = FastAPI(title="Wamucheha Trading Bot Dashboard")
+
+# Price histories shrink about six-fold, which matters most over a phone or a tunnel.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+
+
+@app.on_event("startup")
+def _warm_stocks():
+    """Load the stocks data in the background as the dashboard starts. STOCKS_PREFETCH=0 turns it off."""
+    if os.environ.get("STOCKS_PREFETCH", "1") != "0":
+        import threading
+        from stock_analysis import service
+        threading.Thread(target=service.warm_up, daemon=True).start()
+
 
 # CORS is a browser-side control only; it does not stop curl. The dashboard is
 # served behind a reverse proxy that enforces auth, so this list is scoped to
