@@ -445,7 +445,14 @@ In `/admin`, open **Stocks & ETFs**.
 up/down model is marked "no demonstrated edge" unless it beats guessing the usual outcome on unseen data; do not
 act on it when it is marked that way. Scores describe a security today. None of this predicts returns.
 
-**Kenya (NSE)** has no history feed, and a forecast needs at least 253 trading days. Import older closes with
+**Kenya (NSE) early estimates.** Until a share has 253 days of history, the Forecast tab shows an **early
+estimate**: rough price ranges for 1 week, 1 month and 3 months, with no view on direction. It starts from an
+assumed typical daily move of 2% and adjusts it with every recorded price move (all shares first, then the share's
+own). With only a day or two recorded, it is mostly that assumption, so do not use it to choose between shares or
+to set stop-losses. `python -m scripts.run_stock_analysis --nse-forecast` saves the estimates for every share to
+`data/stocks/nse_forecast.csv`.
+
+**Kenya history.** The NSE feed has none, and a full forecast needs 253 trading days. Import older closes with
 `python -m scripts.run_stock_analysis --import-csv history.csv` (columns `date,symbol,close[,volume]`), and
 schedule `python -m scripts.run_stock_analysis --market nse` on weekdays after 15:30 East Africa Time.
 Prices are not adjusted for splits or bonus issues.

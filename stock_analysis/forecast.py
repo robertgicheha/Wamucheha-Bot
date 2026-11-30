@@ -91,21 +91,14 @@ def future_days(last: str, n: int) -> list:
     return out
 
 
-def project(dates: list, closes: list, price: float, paths: int = 4000, seed: int = 11) -> dict | None:
-    """The fan of likely prices from `price`, or None without a year of history."""
-    if len(closes) < MIN_BARS + 1:
-        return None
-    fit = _fit(log_returns(closes))
-    days = HORIZONS[-1][0]
-    cumulative = _simulate(fit, days, paths, seed)
-    prices = price * np.exp(cumulative)
+def summarise(as_of: str, ahead: list, prices: np.ndarray, price: float, wanted: tuple) -> tuple:
+    """(fan of likely prices by day, odds at each horizon) from simulated price paths."""
     bands = np.percentile(prices, QUANTILES, axis=0)
-    ahead = future_days(dates[-1], days)
-    fan = [{"time": dates[-1], **{f"p{q}": round(float(price), 4) for q in QUANTILES}}]
+    fan = [{"time": as_of, **{f"p{q}": round(float(price), 4) for q in QUANTILES}}]
     fan += [{"time": ahead[i], **{f"p{q}": round(float(bands[k][i]), 4) for k, q in enumerate(QUANTILES)}}
-            for i in range(days)]
+            for i in range(len(ahead))]
     horizons = []
-    for n, label in HORIZONS:
+    for n, label in wanted:
         end, low = prices[:, n - 1], prices[:, :n].min(axis=1)
         horizons.append({
             "days": n, "label": label, "date": ahead[n - 1],
@@ -115,6 +108,18 @@ def project(dates: list, closes: list, price: float, paths: int = 4000, seed: in
             "prob_gain_10_pct": round(float((end >= price * 1.10).mean() * 100), 1),
             "prob_loss_10_pct": round(float((end <= price * 0.90).mean() * 100), 1),
             "prob_dips_10_pct": round(float((low <= price * 0.90).mean() * 100), 1)})
+    return fan, horizons
+
+
+def project(dates: list, closes: list, price: float, paths: int = 4000, seed: int = 11) -> dict | None:
+    """The fan of likely prices from `price`, or None without a year of history."""
+    if len(closes) < MIN_BARS + 1:
+        return None
+    fit = _fit(log_returns(closes))
+    days = HORIZONS[-1][0]
+    cumulative = _simulate(fit, days, paths, seed)
+    prices = price * np.exp(cumulative)
+    fan, horizons = summarise(dates[-1], future_days(dates[-1], days), prices, price, HORIZONS)
     return {"price": round(float(price), 4), "as_of": dates[-1], "fan": fan, "horizons": horizons,
             "assumed_drift_pct": round(fit["annual_drift"] * 100, 1),
             "volatility_now_pct": round(float(np.sqrt(fit["now_var"] * TRADING_DAYS) * 100), 1),

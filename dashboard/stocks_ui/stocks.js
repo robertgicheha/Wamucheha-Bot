@@ -665,8 +665,14 @@ function fanChart(parent, f, history, currency) {
     band("p95", "9 in 10 range", PURPLE, {width: 1, dashed: true, label: "95%"}), band("p75", "1 in 2 range", BLUE, {width: 1}),
     band("p50", "Middle outcome", ORANGE, {width: 3, label: "Middle"}),
     band("p25", "", BLUE, {width: 1}), band("p5", "", PURPLE, {width: 1, dashed: true, label: "5%"})], {height: 380});
-  parent.append(h("div", "sx-scroll", h("table", "sx-table sx-plain", h("thead", "", h("tr", "", ["Horizon", `Low (5%) ${currency}`, "25%", "Middle", "75%", "High (95%)", "Middle change", "Chance higher", "Chance of +10%", "Chance of ending 10% lower", "Chance of dipping 10% on the way"].map((t, i) => h("th", i ? "" : "l", t)))),
-    h("tbody", "", f.projection.horizons.map(z => h("tr", "", h("td", "l", z.label), [z.p5, z.p25, z.p50, z.p75, z.p95].map(v => h("td", "", fix(v))), h("td", tone(z.median_change_pct), signed(z.median_change_pct, 1)), [z.prob_up_pct, z.prob_gain_10_pct, z.prob_loss_10_pct, z.prob_dips_10_pct].map(v => h("td", "", pct(v, 0)))))))));
+  // An early estimate has no view on direction: its middle change and "chance higher" would only repeat the assumption.
+  const heads = ["Horizon", `Low (5%) ${currency}`, "25%", "Middle", "75%", "High (95%)", ...(f.early ? [] : ["Middle change", "Chance higher"]), "Chance of +10%", "Chance of ending 10% lower", "Chance of dipping 10% on the way"];
+  parent.append(h("div", "sx-scroll", h("table", "sx-table sx-plain", h("thead", "", h("tr", "", heads.map((t, i) => h("th", i ? "" : "l", t)))),
+    h("tbody", "", f.projection.horizons.map(z => h("tr", "", h("td", "l", z.label), [z.p5, z.p25, z.p50, z.p75, z.p95].map(v => h("td", "", fix(v))), f.early ? [] : [h("td", tone(z.median_change_pct), signed(z.median_change_pct, 1)), h("td", "", pct(z.prob_up_pct, 0))], [z.prob_gain_10_pct, z.prob_loss_10_pct, z.prob_dips_10_pct].map(v => h("td", "", pct(v, 0)))))))));
+}
+function earlyExtras(parent, f) {
+  const e = f.evidence;
+  parent.append(h("div", "sx-grid", facts("What this estimate is built from", [["Confidence", f.confidence], ["This share's price moves", e.own_moves], ["Its latest move", has(e.last_move_pct) ? `${signed(e.last_move_pct, 2)} (${e.last_move_day})` : "none: no trade"], ["All shares' moves used", `${e.market_moves} over ${e.market_days} day(s)`], ["Typical daily swing used for the market", pct(e.market_daily_swing_pct, 1)], ["Daily swing used for this share", pct(e.daily_swing_pct, 1)], ["Weight of observed data in the market figure", pct(e.market_data_weight_pct, 0)], ["Weight of its own moves in its figure", pct(e.own_data_weight_pct, 0)]])), h("p", "sx-note", f.method));
 }
 function forecastExtras(parent, f) {
   const grid = h("div", "sx-grid");
@@ -687,8 +693,9 @@ function forecastExtras(parent, f) {
 function tabForecast(box) {
   lazy(box, "forecast", `/stocks/forecast?market=${S.market}&symbol=${encodeURIComponent(S.sym)}`, f => {
     if (!f.available) { box.append(h("div", "sx-empty", f.reason + (f.note ? " " + f.note : ""))); return; }
-    box.append(h("p", "sx-warnbox", "A forecast of ranges and odds, not a price target. Real prices can land outside every line."));
+    box.append(h("p", "sx-warnbox", f.early ? `EARLY ESTIMATE, confidence ${f.confidence.toLowerCase()}. Too little history to forecast properly: this is a rough range resting partly on assumptions, with no view on direction.` : "A forecast of ranges and odds, not a price target. Real prices can land outside every line."), ...(f.warnings || []).map(t => h("p", "sx-note", t)));
     fanChart(box, f, f.history, S.detail.row.currency);
+    if (f.early) { earlyExtras(box, f); if (f.note) box.append(h("p", "sx-note", f.note)); return; }
     box.append(h("p", "sx-note", `Volatility now ${pct(f.projection.volatility_now_pct, 0)} a year against ${pct(f.projection.volatility_long_pct, 0)} over the long run. Learned from ${f.projection.fit_days.toLocaleString()} days.`));
     forecastExtras(box, f);
     if (f.note) box.append(h("p", "sx-note", f.note));

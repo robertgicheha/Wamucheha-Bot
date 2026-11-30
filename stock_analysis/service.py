@@ -3,7 +3,7 @@ from datetime import date, datetime, timezone
 
 import yaml
 
-from stock_analysis import (analytics, forecast, fundamentals, history, intelligence, metrics, nse, risk as risk_tools,
+from stock_analysis import (analytics, early, forecast, fundamentals, history, intelligence, metrics, nse, risk as risk_tools,
                             screener, screens, us)
 from stock_analysis.storage import ROOT
 
@@ -339,13 +339,51 @@ def _forecast(key: tuple, dates: list, closes: list, price: float) -> dict:
     return result
 
 
+def _best_forecast(market: str, symbol: str, series: dict, price: float) -> dict:
+    """The full forecast, or for an NSE share without a year of history, an early estimate."""
+    result = _forecast((market, symbol), series["dates"], series["close"], price)
+    if result["available"] or market != "nse":
+        return result
+    found = early.estimate(symbol, price, nse.get_quotes(), history.load_all())
+    return {**found, "bars": result["bars"], "needed": result["needed"]} if found else result
+
+
+def nse_forecasts() -> list:
+    """One forecast row per quoted NSE share and horizon, for the command line and CSV export."""
+    quotes, recorded = nse.get_quotes(), history.load_all()
+    moves = early.extract(quotes, recorded)
+    out = []
+    for q in sorted(quotes["stocks"], key=lambda q: q["symbol"]):
+        past = recorded.get(q["symbol"]) or {"dates": [], "close": []}
+        result = _forecast(("nse", q["symbol"]), past["dates"], past["close"], q["price"])
+        if not result["available"]:
+            result = early.estimate(q["symbol"], q["price"], quotes, recorded, moves)
+        if not result:
+            continue
+        evidence = result.get("evidence")
+        for z in result["projection"]["horizons"]:
+            out.append({"symbol": q["symbol"], "name": q["name"], "price_kes": q["price"],
+                        "method": "early estimate" if evidence else "full forecast",
+                        "confidence": result.get("confidence", ""),
+                        "own_price_moves": evidence["own_moves"] if evidence else result["projection"]["fit_days"],
+                        "traded_in_latest_feed": "yes" if q["volume"] > 0 else "no",
+                        "as_of": result["projection"]["as_of"], "horizon": z["label"], "target_date": z["date"],
+                        "low_5pct": z["p5"], "low_25pct": z["p25"], "middle": z["p50"], "high_75pct": z["p75"],
+                        "high_95pct": z["p95"], "chance_of_ending_10pct_lower": z["prob_loss_10_pct"],
+                        "chance_of_ending_10pct_higher": z["prob_gain_10_pct"]})
+    return out
+
+
 def forecast_view(market: str, symbol: str) -> dict:
     _check(market)
     symbol = _symbol(market, symbol)
     series, price = _price_history(market, symbol)
-    result = _forecast((market, symbol), series["dates"], series["close"], price)
+    result = _best_forecast(market, symbol, series, price)
     recent = [{"time": d, "value": round(v, 4)} for d, v in
               zip(series["dates"][-252:], series["quoted"][-252:])]
+    if result.get("early"):         # the estimate may start from a quote newer than the last recorded day
+        as_of = result["projection"]["as_of"]
+        recent = [p for p in recent if p["time"] < as_of] + [{"time": as_of, "value": round(price, 4)}]
     note = ("" if market == "us" else "NSE history is only what this bot recorded or you imported "
             "(python -m scripts.run_stock_analysis --import-csv history.csv); splits are not adjusted.")
     return {"symbol": symbol, "history": recent, "note": note, "disclaimer": analytics.DISCLAIMER, **result}
@@ -371,7 +409,7 @@ def analysis_view(market: str, symbol: str, risk: str = "balanced") -> dict:
     card = intelligence.scorecard(row, peers)
     series, price = _price_history(market, symbol)
     closes, dates = series["close"], series["dates"]
-    predicted = _forecast((market, symbol), dates, closes, price)
+    predicted = _best_forecast(market, symbol, series, price)
     against = backtest = None
     if market == "us" and symbol != BENCHMARK:
         try:

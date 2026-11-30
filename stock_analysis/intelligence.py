@@ -176,7 +176,13 @@ def report(row: dict, card: dict, forecast: dict | None = None, against: dict | 
         lines.append(f"Over the past year it finished {abs(against['excess_1y_pct']):.1f} points {side} "
                      f"{against['benchmark']}"
                      + (f", with a beta of {against['beta']:.2f}." if against.get("beta") is not None else "."))
-    if forecast and forecast.get("available"):
+    if forecast and forecast.get("early"):
+        month = forecast["projection"]["horizons"][1]
+        lines.append(f"Early estimate, confidence {forecast['confidence'].lower()}: in {month['label']}, 9 in 10 "
+                     f"simulated prices fall between {row.get('currency', '')} {month['p5']:,.2f} and "
+                     f"{month['p95']:,.2f}. It rests on {forecast['evidence']['own_moves']} price move(s) of this "
+                     f"share plus assumptions, and says nothing about direction.")
+    elif forecast and forecast.get("available"):
         year = forecast["projection"]["horizons"][-1]
         lines.append(f"The 1-year simulation puts 9 in 10 outcomes between {row.get('currency', '')} "
                      f"{year['p5']:,.2f} and {year['p95']:,.2f}, with a {year['prob_loss_10_pct']:.0f}% chance "
