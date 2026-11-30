@@ -133,7 +133,8 @@ def _cache_file():
 def _load_disk() -> None:
     try:
         saved = json.loads(_cache_file().read_text(encoding="utf-8"))
-        if isinstance(saved.get("rows"), list) and saved.get("fetched_at"):
+        if (isinstance(saved.get("rows"), list) and saved.get("fetched_at")
+                and saved["fetched_at"] > _cache.get("fetched_at", 0)):
             _cache.update(saved)
     except (OSError, ValueError, AttributeError):
         pass
@@ -167,15 +168,24 @@ def _save(fresh: dict) -> None:
         print(f"[stocks] could not save NSE data: {e}")
 
 
-def get_quotes() -> dict:
-    """{"stocks": [...], "source": "live" | "stale" | "unavailable", "updated", "note"}."""
+def _wanted(now: float, closing: bool) -> bool:
+    if not _cache or needs_refresh(_cache["fetched_at"], now, _ttl()):
+        return True
+    # The daily job must not settle for a price fetched before the last session ended.
+    return closing and _cache["fetched_at"] < last_session_end(datetime.fromtimestamp(now, timezone.utc)).timestamp()
+
+
+def get_quotes(closing: bool = False) -> dict:
+    """{"stocks": [...], "source": "live" | "stale" | "unavailable", "updated", "note"}.
+
+    closing=True asks for the last session's final prices, even within the reuse period."""
     global _backoff_until, _last_error
     key = os.environ.get("RAPIDAPI_KEY", "").strip()
     with _lock:
-        if not _cache:
-            _load_disk()
         now = time.time()
-        wanted = not _cache or needs_refresh(_cache["fetched_at"], now, _ttl())
+        if _wanted(now, closing):
+            _load_disk()        # the daily job or the dashboard may already have spent this request
+        wanted = _wanted(now, closing)
         failed = False
         if wanted and key and now >= _backoff_until:
             try:

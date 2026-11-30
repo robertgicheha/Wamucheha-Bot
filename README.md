@@ -453,8 +453,16 @@ to set stop-losses. `python -m scripts.run_stock_analysis --nse-forecast` saves 
 `data/stocks/nse_forecast.csv`.
 
 **Kenya history.** The NSE feed has none, and a full forecast needs 253 trading days. Import older closes with
-`python -m scripts.run_stock_analysis --import-csv history.csv` (columns `date,symbol,close[,volume]`), and
-schedule `python -m scripts.run_stock_analysis --market nse` on weekdays after 15:30 East Africa Time.
+`python -m scripts.run_stock_analysis --import-csv history.csv` (columns `date,symbol,close[,volume]`).
+
+**Daily job (Windows).** Run `.\schedule-nse-daily.ps1` once. It creates the task **Wamucheha NSE daily**, which on
+weekdays at 15:35, 16:35 and 20:00 East Africa Time records the day's prices and rewrites
+`data/stocks/nse_forecast.csv`. Once a run has the closing prices, later runs use no feed requests; they are there
+in case an earlier one failed. A holiday that repeats the previous day's figures is not recorded. Results go to
+`data/stocks/nse_daily.log`. The computer must be on and you must be signed in (a locked screen or a disconnected
+remote desktop is fine); a missed run starts when that is next true, but a day missed until the next morning may
+not be recoverable. Remove the task with `.\schedule-nse-daily.ps1 -Remove`, and run the script again if you move
+the folder or change the computer's time zone. On Linux, schedule the same `--daily` command with cron.
 Prices are not adjusted for splits or bonus issues.
 
 ---

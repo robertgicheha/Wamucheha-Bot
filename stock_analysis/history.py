@@ -59,8 +59,25 @@ def ticks(symbol: str) -> list:
         return []
 
 
+REPEAT_MIN_SHARES = 10   # fewer shares than this could match the day before by chance
+
+
+def _repeats_earlier_day(rows: list) -> bool:
+    """On a holiday the feed shows the previous day again: every price and volume identical."""
+    if len(rows) < REPEAT_MIN_SHARES or not _path().exists():
+        return False
+    with closing(_connect()) as conn:
+        found = conn.execute("SELECT symbol, close, volume FROM closes WHERE day = "
+                             "(SELECT MAX(day) FROM closes WHERE day < ?)", (rows[0][1],)).fetchall()
+    before = {symbol: (close, volume) for symbol, close, volume in found}
+    return all(before.get(symbol) == (close, volume) for symbol, _, close, volume in rows)
+
+
 def record(day: str, stocks: list) -> int:
-    return _upsert([(s["symbol"], day, s["price"], s["volume"]) for s in stocks if s["symbol"] and s["price"] > 0])
+    """Saves the day's closes. Returns 0, saving nothing, if they only repeat the previous day:
+    counted as a trading day, that would look like calm and narrow every forecast."""
+    rows = [(s["symbol"], day, s["price"], s["volume"]) for s in stocks if s["symbol"] and s["price"] > 0]
+    return 0 if _repeats_earlier_day(rows) else _upsert(rows)
 
 
 def import_csv(path: str) -> int:
