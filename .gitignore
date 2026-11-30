@@ -40,3 +40,10 @@ data/stocks/
 
 # Self-retraining state and reports
 data/auto_train/
+
+# bot runtime state: never commit it, a git pull must not overwrite a running bot
+data/*.json
+data/*.jsonl
+data/*.pid
+data/*.lock
+data/logs/

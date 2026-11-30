@@ -61,73 +61,82 @@ def check_and_close_positions(state_manager, executors: dict, feed_router,
                                trailing_distance_pct: float = 1.0,
                                strategy_cfg: dict = None):
     """Call once per main loop tick. Mutates state via executor.close_trade()."""
-    positions = state_manager.get_open_positions()
-
-    for pos in positions:
-        exchange_name = pos["exchange"]
-        symbol = pos["symbol"]
-        client_order_id = pos["client_order_id"]
-
-        if exchange_name in nse_exchange_names:
-            continue  # NSE is alert-only, no execution/positions expected here
-
-        executor = executors.get(exchange_name)
-        if executor is None:
-            continue
-        # Closed market: the chart is frozen and close orders would fail/queue.
-        # Broker-side SL/TP orders still protect the position meanwhile.
-        if not market_is_open(exchange_name, symbol, executor):
-            continue
-
+    for pos in state_manager.get_open_positions():
         try:
-            df = feed_router.get_ohlcv(symbol, timeframe="15m", limit=200)
+            _check_position(pos, state_manager, executors, feed_router, nse_exchange_names,
+                            trailing_activate_pct, trailing_distance_pct, strategy_cfg)
         except Exception as e:
-            logger.warning(f"Position monitor: failed to fetch {symbol}: {e}")
-            continue
+            print(f"Position monitor error for {pos.get('symbol')}: {e}")
 
-        if df is None or len(df) < 50:
-            continue
 
-        last_price = float(df.iloc[-1]["close"])
-        if pos["side"] == "buy":
-            _peak_prices[client_order_id] = max(_peak_prices.get(client_order_id, pos["entry_price"]), last_price)
-        else:
-            # For shorts, track the LOWEST price (best exit point for a short)
-            _peak_prices[client_order_id] = min(_peak_prices.get(client_order_id, pos["entry_price"]), last_price)
-        pos_with_peak = {
-            **pos,
-            "peak_price": _peak_prices[client_order_id],
-            "bars_held": _bars_held(pos.get("opened_at"), "15m"),
-        }
+def _check_position(pos, state_manager, executors, feed_router, nse_exchange_names,
+                    trailing_activate_pct, trailing_distance_pct, strategy_cfg):
+    exchange_name = pos["exchange"]
+    symbol = pos["symbol"]
+    client_order_id = pos["client_order_id"]
 
-        # 1. Fixed stop-loss / take-profit (the floor)
-        if pos["side"] == "buy":
-            if pos["stop_loss_price"] and last_price <= pos["stop_loss_price"]:
-                _do_close(executor, state_manager, client_order_id, last_price, "stop_loss_hit")
-                continue
-            if pos["take_profit_price"] and last_price >= pos["take_profit_price"]:
-                _do_close(executor, state_manager, client_order_id, last_price, "take_profit_hit")
-                continue
-        else:  # short (MT5 can go short; crypto spot here does not)
-            if pos["stop_loss_price"] and last_price >= pos["stop_loss_price"]:
-                _do_close(executor, state_manager, client_order_id, last_price, "stop_loss_hit")
-                continue
-            if pos["take_profit_price"] and last_price <= pos["take_profit_price"]:
-                _do_close(executor, state_manager, client_order_id, last_price, "take_profit_hit")
-                continue
+    if exchange_name in nse_exchange_names:
+        return  # NSE is alert-only, no execution/positions expected here
 
-        # 2. Proactive exit signal (trend reversal / RSI exhaustion / trailing stop)
-        exit_signal = generate_exit_signal(
-            df, pos_with_peak,
-            trailing_activate_pct=trailing_activate_pct,
-            trailing_distance_pct=trailing_distance_pct,
-            cfg=strategy_cfg,
-        )
-        if exit_signal:
-            _do_close(executor, state_manager, client_order_id, exit_signal["exit_price"], exit_signal["reason"])
+    executor = executors.get(exchange_name)
+    if executor is None:
+        return
+    # Closed market: the chart is frozen and close orders would fail/queue.
+    # Broker-side SL/TP orders still protect the position meanwhile.
+    if not market_is_open(exchange_name, symbol, executor):
+        return
+
+    try:
+        df = feed_router.get_ohlcv(symbol, timeframe="15m", limit=200)
+    except Exception as e:
+        logger.warning(f"Position monitor: failed to fetch {symbol}: {e}")
+        return
+
+    if df is None or len(df) < 50:
+        return
+
+    last_price = float(df.iloc[-1]["close"])
+    if pos["side"] == "buy":
+        _peak_prices[client_order_id] = max(_peak_prices.get(client_order_id, pos["entry_price"]), last_price)
+    else:
+        # For shorts, track the LOWEST price (best exit point for a short)
+        _peak_prices[client_order_id] = min(_peak_prices.get(client_order_id, pos["entry_price"]), last_price)
+    pos_with_peak = {
+        **pos,
+        "peak_price": _peak_prices[client_order_id],
+        "bars_held": _bars_held(pos.get("opened_at"), "15m"),
+    }
+
+    # 1. Fixed stop-loss / take-profit (the floor)
+    if pos["side"] == "buy":
+        if pos["stop_loss_price"] and last_price <= pos["stop_loss_price"]:
+            _do_close(executor, state_manager, client_order_id, last_price, "stop_loss_hit")
+            return
+        if pos["take_profit_price"] and last_price >= pos["take_profit_price"]:
+            _do_close(executor, state_manager, client_order_id, last_price, "take_profit_hit")
+            return
+    else:  # short (MT5 can go short; crypto spot here does not)
+        if pos["stop_loss_price"] and last_price >= pos["stop_loss_price"]:
+            _do_close(executor, state_manager, client_order_id, last_price, "stop_loss_hit")
+            return
+        if pos["take_profit_price"] and last_price <= pos["take_profit_price"]:
+            _do_close(executor, state_manager, client_order_id, last_price, "take_profit_hit")
+            return
+
+    # 2. Proactive exit signal (trend reversal / RSI exhaustion / trailing stop)
+    exit_signal = generate_exit_signal(
+        df, pos_with_peak,
+        trailing_activate_pct=trailing_activate_pct,
+        trailing_distance_pct=trailing_distance_pct,
+        cfg=strategy_cfg,
+    )
+    if exit_signal:
+        _do_close(executor, state_manager, client_order_id, exit_signal["exit_price"], exit_signal["reason"])
 
 
 def _do_close(executor, state_manager, client_order_id, exit_price, reason):
     logger.info(f"Closing {client_order_id} @ {exit_price} — reason: {reason}")
     executor.close_trade(client_order_id, exit_price, reason=reason)
-    _peak_prices.pop(client_order_id, None)
+    # Keep the trailing-stop peak if the close failed, so the retry still knows it.
+    if client_order_id not in {p["client_order_id"] for p in state_manager.get_open_positions()}:
+        _peak_prices.pop(client_order_id, None)

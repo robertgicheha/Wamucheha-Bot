@@ -11,6 +11,7 @@ Key differences from ccxt/OANDA:
 - Requires the MetaTrader5 terminal to be running on the same machine
 """
 import os
+import math
 import uuid
 import logging
 from datetime import datetime, timezone
@@ -62,6 +63,36 @@ class MT5Executor:
         self.password = password
         self.server = server
         self._connected = False
+        # Set by the engine for demo-order mode: every real order then re-checks that the
+        # terminal is still on a demo account, not just at start-up.
+        self.require_demo = False
+
+    def ensure_connected(self) -> bool:
+        """Reconnect after a terminal restart or network drop. Cheap when healthy."""
+        try:
+            if get_mt5().account_info() is not None:
+                return True
+        except Exception:
+            pass
+        self._connected = False
+        logger.warning("MT5 not answering, reconnecting")
+        return self.connect()
+
+    def _account_problem(self, mt5) -> str:
+        """Why an order must NOT be sent to the account the terminal is on right now, or ''.
+        The terminal is shared and can be switched to another (real money) account while
+        the engine runs."""
+        if not self.login and not self.require_demo:
+            return ""
+        info = mt5.account_info()
+        if info is None:
+            return "MT5 gives no account information"
+        if self.login and int(info.login) != int(self.login):
+            return f"the terminal is on account {info.login}, not the configured {self.login}"
+        if self.require_demo and int(getattr(info, "trade_mode", 2)) != 0 \
+                and "demo" not in str(self.server).lower():
+            return "the terminal's account is not a demo account"
+        return ""
 
     def connect(self) -> bool:
         """Initialize connection to the MT5 terminal."""
@@ -157,10 +188,10 @@ class MT5Executor:
                 logger.warning(f"MT5 {symbol}: using minimum lot {min_lot} "
                                f"(~${min_lot * unit_value:,.0f}) for a ${notional_usd:.2f} position")
 
-            # Round to lot step
+            # Round DOWN to the lot step: rounding up would exceed the approved size.
             lots = max(min_lot, min(max_lot, lots))
-            lots = round(lots / lot_step) * lot_step
-            return round(lots, 2)
+            lots = math.floor(lots / lot_step + 1e-9) * lot_step
+            return round(max(min_lot, lots), 8)
         except Exception as e:
             logger.error(f"Failed to calculate lot size: {e}")
             return 0.0
@@ -250,6 +281,10 @@ class MT5Executor:
                 mt5 = get_mt5()
                 if not self._connected:
                     self.connect()
+                problem = self._account_problem(mt5)
+                if problem:
+                    self._alert_bridge_reject(problem)
+                    return None
 
                 mt5.symbol_select(symbol, True)  # must be in Market Watch to trade/quote
                 lots = self._get_lot_size(symbol, decision.position_size, entry_price)
@@ -265,6 +300,12 @@ class MT5Executor:
 
                 info = mt5.symbol_info(symbol)
                 tick = mt5.symbol_info_tick(symbol)
+                # Stops are set from the live quote: the signal price is the last candle's
+                # and a stale one puts the stop at the wrong distance or gets it rejected.
+                quote = tick.ask if order_type == "buy" else tick.bid
+                direction = 1 if order_type == "buy" else -1
+                sl_price = quote * (1 - direction * stop_loss_pct / 100)
+                tp_price = quote * (1 + direction * take_profit_pct / 100)
                 request = {
                     "action": mt5.TRADE_ACTION_DEAL,
                     "symbol": symbol,
@@ -280,12 +321,17 @@ class MT5Executor:
                     "type_filling": self._filling_mode(mt5, info),
                 }
                 result = mt5.order_send(request)
-                if result is None or result.retcode != mt5.TRADE_RETCODE_DONE:
+                partial = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
+                if result is None or result.retcode not in (mt5.TRADE_RETCODE_DONE, partial):
                     err = result.comment if result else "No result"
                     logger.error(f"MT5 order failed: {err}")
                     self.notifier.notify("trade_rejected", f"MT5 order failed: {err}")
                     return None
-                fill_price = result.price
+                # A partial fill IS an open position and must be tracked at its real size.
+                if result.retcode == partial:
+                    lots = float(getattr(result, "volume", 0) or lots)
+                # Some brokers report price 0 on market orders: never record a 0 entry.
+                fill_price = result.price or quote
             except Exception as e:
                 logger.error(f"MT5 order error: {e}")
                 self.notifier.notify("trade_rejected", f"MT5 error: {e}")
@@ -325,6 +371,9 @@ class MT5Executor:
         if not self.dry_run:
             try:
                 mt5 = get_mt5()
+                problem = self._account_problem(mt5)
+                if problem:
+                    raise RuntimeError(problem)
                 ticket = self._find_position_ticket(pos["symbol"], client_order_id)
                 if ticket:
                     close_type = mt5.ORDER_TYPE_SELL if pos["side"] == "buy" else mt5.ORDER_TYPE_BUY
@@ -505,8 +554,9 @@ class MT5Executor:
         for p in positions:
             if client_order_id and p.comment == client_order_id[:31]:
                 return p.ticket
-        # Fallback: brokers may rewrite comments — take our own (magic) position.
+        # Fallback: brokers may rewrite comments — take our own (magic) position, but never
+        # one still tagged as a different order of this bot.
         for p in positions:
-            if p.magic == 202401:
+            if p.magic == 202401 and not str(p.comment).startswith("bot-mt5-"):
                 return p.ticket
         return 0

@@ -361,6 +361,9 @@ class RiskManager:
         Fees are additionally shown here rather than silently folded in, so
         a day that lost money to costs is visibly a day that lost money to
         costs, not an unexplained gap between the chart and the balance."""
+        # Roll the day over BEFORE adding: otherwise a close after midnight lands on
+        # yesterday's total and the next reset wipes it from today's loss limit.
+        self._maybe_reset_daily(self.state.get_risk_state())
         risk_state = self.state.get_risk_state()
         new_balance = risk_state["trading_balance"] + pnl
         new_daily_pnl = risk_state["daily_pnl"] + pnl

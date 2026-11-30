@@ -6,11 +6,21 @@ notification system for rich trade logging. Tracks slippage between
 signal price and actual fill price.
 """
 import uuid
-import time
+from datetime import datetime, timezone
 import ccxt
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 from core.fee_manager import FeeModel
 from core.structured_logger import slippage_tracker, strategy_perf_tracker, api_failure_tracker, log_trade_open, log_trade_close
+
+
+def _held_seconds(opened_at: str | None) -> float:
+    try:
+        opened = datetime.fromisoformat(opened_at)
+    except (TypeError, ValueError):
+        return 0.0
+    if opened.tzinfo is None:
+        opened = opened.replace(tzinfo=timezone.utc)
+    return max(0.0, (datetime.now(timezone.utc) - opened).total_seconds())
 
 
 class ExecutionManager:
@@ -299,7 +309,7 @@ class ExecutionManager:
                         gross_pnl=gross_pnl, fees=total_fees,
                         entry_fee=entry_fee, exit_fee=exit_fee,
                         order_id=client_order_id,
-                        held_seconds=time.time() - opened_at if opened_at else 0,
+                        held_seconds=_held_seconds(opened_at),
                         amount=pos["amount"])
 
         # Track per-strategy performance

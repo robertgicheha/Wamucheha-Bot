@@ -26,6 +26,28 @@ No strategy is guaranteed to profit. Validate on a demo account first.
 4. After 2-3 months of demo results that match the backtest, consider live:
    `--send-orders --allow-live --i-understand-the-risk` (CLI only; the dashboard cannot do this).
 
+## Deploy on Windows (24/7)
+MT5 is a Windows program, so deploy on a Windows PC or Windows VPS with the terminal logged in.
+
+1. Stop the copies already running (dashboard Stop, or Ctrl+C in their windows). Running processes keep old code.
+2. Run `python -m pytest -q`: all tests must pass.
+3. Keep the machine awake and on mains power: `powercfg /change standby-timeout-ac 0`.
+4. In the MT5 terminal: logged in, "Algo Trading" on.
+5. Start one window per bot with `.\keep-alive.ps1 -Bot gold` (add `-SendOrders` for demo orders) and,
+   if wanted, `.\keep-alive.ps1 -Bot engine`. It restarts crashes and leaves deliberate stops alone.
+6. To start after a reboot, add a Task Scheduler task "At log on" that runs
+   `powershell -File <folder>\keep-alive.ps1 -Bot gold`. MT5 needs a logged-in Windows session.
+7. Check the dashboard and Telegram that day, and the error log daily for the first week.
+
+Only one copy per folder can run (`data/*.lock`). A second copy of the project in another folder is not
+detected: give it a different `magic` number, and note that both draw on the same account's money.
+
+## When an order fails
+A daily bar counts as done only when its work succeeded. A failed exit or stop update is retried every
+poll. An entry blocked by a wide spread, a missing quote or a rejected order is retried for
+`entry_retry_hours`, then skipped. If MT5 stops answering, or the terminal moves to another account,
+the bot reconnects or waits and sends nothing.
+
 ## Control files (in `data/`)
 `fx_trend.STOP` graceful exit, positions stay open. `fx_trend.KILL` flatten this bot's positions, then exit
 (stays until cleared). Logs: `data/logs/fx_trend.log`, `fx_trend_errors.log`, `fx_trend_console.log`.

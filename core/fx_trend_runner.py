@@ -18,6 +18,10 @@ Safety rails (all on by default):
   * daily / weekly loss halts, max positions, per-currency exposure cap,
     spread guard, lots rounded DOWN so risk is never exceeded
   * broker positions are the source of truth each cycle (reconciliation)
+  * a broker that cannot answer raises; it is never read as "no positions"
+  * a bar is marked done only when its work succeeded: failed exits and stop
+    updates retry every poll; entries blocked by spread/quote/rejection retry
+    for entry_retry_hours (the spread is usually widest right at the rollover)
 """
 from __future__ import annotations
 
@@ -56,6 +60,7 @@ class RunnerConfig:
     max_lots_per_order: float = 1.0
     max_consecutive_losses: int = 0        # 0 = off
     loss_streak_reset: str = ""            # ignore trades closed before this ISO time
+    entry_retry_hours: float = 6.0         # how long a blocked/failed entry is retried
     kill_file: str = "data/fx_trend.KILL"
     state_file: str = "data/fx_trend_state.json"
     snapshot_file: str = "data/fx_trend_snapshot.json"
@@ -87,6 +92,13 @@ class FxTrendRunner:
         self.journal = journal if journal is not None else Journal(self.base / cfg.journal_file)
         self._last_trade_sync: datetime | None = None
         self._halted = False
+        self._said: set[tuple] = set()      # messages already sent, so retries stay quiet
+
+    def _first_time(self, *key) -> bool:
+        if key in self._said:
+            return False
+        self._said.add(key)
+        return True
 
     # ------------------------------------------------------------------
     def _event(self, kind: str, msg: str, pair: str = "", level: str = "INFO") -> None:
@@ -101,11 +113,21 @@ class FxTrendRunner:
         self.notify(tag + msg)
         self._event(kind, tag + msg, pair)
 
-    def _flatten(self, reason: str) -> None:
+    def _flatten(self, reason: str) -> list[str]:
+        """Close every position of this bot. Returns the pairs that are STILL open."""
+        failed = []
         for pos in self.broker.positions():
-            self._act("close", pos.pair, f"CLOSE {pos.pair} ({reason})")
-            if not self.cfg.dry_run:
-                self.broker.close(pos)
+            if self._first_time("flatten", pos.ticket):
+                self._act("close", pos.pair, f"CLOSE {pos.pair} ({reason})")
+            if not self.cfg.dry_run and not self.broker.close(pos):
+                failed.append(pos.pair)
+        return failed
+
+    def _failed(self, bar: str, pair: str, msg: str) -> None:
+        if self._first_time("failed", bar, msg):
+            logger.error(msg)
+            self.notify(f"FX trend bot: {msg} (retrying; check MT5)")
+            self._event("order", msg, pair, "ERROR")
 
     def _apply_tuning(self) -> None:
         """Takes up retrained settings, but never swaps the rules under an open position."""
@@ -191,6 +213,9 @@ class FxTrendRunner:
 
     def tick(self, now: datetime | None = None) -> dict:
         now = now or datetime.now(timezone.utc)
+        ensure = getattr(self.broker, "ensure_ready", None)
+        if ensure:
+            ensure()      # reconnects; raises if the terminal is down or on another account
         try:
             self.snapshot(now)
             self.sync_trades(now)
@@ -210,7 +235,15 @@ class FxTrendRunner:
 
         # ---- kill switch -------------------------------------------------
         if (self.base / cfg.kill_file).exists():
-            self._flatten("KILL SWITCH")
+            failed = self._flatten("KILL SWITCH")
+            if failed:
+                msg = f"KILL SWITCH: close FAILED for {', '.join(failed)}; retrying. CHECK MT5 NOW."
+                if self._first_time("kill_failed", now.strftime("%Y-%m-%d %H")):
+                    logger.error(msg)
+                    self.notify("FX trend bot: " + msg)
+                    self._event("kill", msg, level="ERROR")
+                summary["skipped"] = "kill_pending"
+                return summary
             self._event("kill", "Kill switch active: flattened and stopped.", level="WARNING")
             self.notify("FX trend bot: kill switch active, flattened and stopped.")
             summary["skipped"] = "kill_switch"
@@ -233,8 +266,9 @@ class FxTrendRunner:
                 self._event("data", f"{pair}: only {len(df)} bars, skipped", pair, "WARNING")
         if not frames:
             summary["skipped"] = "no_data"
-            self._event("data", "NO DATA from broker, nothing done", level="ERROR")
-            self.notify("FX trend bot: NO DATA from broker, nothing done.")
+            if self._first_time("no_data", now.strftime("%Y-%m-%d %H")):
+                self._event("data", "NO DATA from broker, nothing done", level="ERROR")
+                self.notify("FX trend bot: NO DATA from broker, nothing done.")
             return summary
 
         latest_bar = max(df.index[-1] for df in frames.values()).strftime("%Y-%m-%d")
@@ -251,18 +285,27 @@ class FxTrendRunner:
         prev_eq = state.get("prev_equity", equity)
         daily_pct = (equity / prev_eq - 1) * 100 if prev_eq else 0.0
         weekly_pct = (equity / state["week_start_equity"] - 1) * 100 if state.get("week_start_equity") else 0.0
+        # ---- retry bookkeeping for this bar -------------------------------
+        pending = state.get("pending") or {}
+        if pending.get("bar") != latest_bar:
+            pending = {"bar": latest_bar, "since": now.isoformat(), "opened": []}
+        retry_exits: list[str] = []
+        retry_entries: list[str] = []
+        entry_window_open = (now - datetime.fromisoformat(pending["since"])
+                             <= timedelta(hours=cfg.entry_retry_hours))
+
         halted = daily_pct <= -cfg.daily_loss_halt_pct or weekly_pct <= -cfg.weekly_loss_halt_pct
         self.sync_trades(now, force=True)      # count stops hit since the last cycle
         streak = self.losing_streak()
         streak_halt = bool(cfg.max_consecutive_losses) and streak >= cfg.max_consecutive_losses
-        if streak_halt:
+        if streak_halt and self._first_time("streak", latest_bar):
             msg = (f"entries HALTED after {streak} losses in a row. Review, then set "
                    f"risk.loss_streak_reset in the config and restart to resume.")
             self.notify("FX trend bot: " + msg)
             self._event("halt", msg, level="WARNING")
         halted = halted or streak_halt
         self._halted = halted
-        if halted and not streak_halt:
+        if halted and not streak_halt and self._first_time("loss_halt", latest_bar):
             msg = f"entries HALTED (day {daily_pct:.2f}%, week {weekly_pct:.2f}%)"
             self.notify("FX trend bot: " + msg)
             self._event("halt", msg, level="WARNING")
@@ -293,23 +336,42 @@ class FxTrendRunner:
             row = rows[pos.pair]
             want = int(row["signal"])
             if want != pos.side:
-                self._act("close", pos.pair, f"CLOSE {pos.pair} signal {pos.side:+d} -> {want:+d}")
+                if self._first_time("exit", latest_bar, pos.ticket):
+                    self._act("close", pos.pair, f"CLOSE {pos.pair} signal {pos.side:+d} -> {want:+d}")
                 summary["actions"].append(("close", pos.pair))
                 if not cfg.dry_run and not self.broker.close(pos):
-                    self._event("order", f"CLOSE FAILED {pos.pair}", pos.pair, "ERROR")
+                    self._failed(latest_bar, pos.pair, f"CLOSE FAILED {pos.pair}")
+                    retry_exits.append(pos.pair)
                     remaining.append(pos)  # still exposed: keep counting it
                 continue
             base_sl = pos.sl or initial_stop(pos.side, pos.entry, row["atr"], p.atr_stop_mult)
             new_sl = trail_stop(pos.side, base_sl, row["high"], row["low"], row["atr"], p.atr_stop_mult)
             improved = (pos.sl == 0) or (new_sl > pos.sl if pos.side > 0 else new_sl < pos.sl)
             if improved:
-                self._act("trail", pos.pair, f"TRAIL {pos.pair} SL {pos.sl:.5f} -> {new_sl:.5f}")
+                q = self.broker.quote(pos.pair)
+                if q and (q.bid <= new_sl if pos.side > 0 else q.ask >= new_sl):
+                    # The broker refuses a stop on the wrong side of the price. The backtest
+                    # counts this as stopped out, so close now instead of keeping the old stop.
+                    if self._first_time("crossed", latest_bar, pos.ticket):
+                        self._act("close", pos.pair, f"CLOSE {pos.pair} price is already past the "
+                                                     f"new stop {new_sl:.5f}")
+                    summary["actions"].append(("close", pos.pair))
+                    if not cfg.dry_run and not self.broker.close(pos):
+                        self._failed(latest_bar, pos.pair, f"CLOSE FAILED {pos.pair}")
+                        retry_exits.append(pos.pair)
+                        remaining.append(pos)
+                    else:
+                        pending["opened"].append(pos.pair)   # stopped out: no re-entry on this bar
+                    continue
+                if self._first_time("trail", latest_bar, pos.ticket):
+                    self._act("trail", pos.pair, f"TRAIL {pos.pair} SL {pos.sl:.5f} -> {new_sl:.5f}")
                 summary["actions"].append(("trail", pos.pair))
                 if not cfg.dry_run:
                     if self.broker.modify_sl(pos, new_sl):
                         pos.sl = new_sl
                     else:
-                        self._event("order", f"SL MODIFY FAILED {pos.pair}", pos.pair, "ERROR")
+                        self._failed(latest_bar, pos.pair, f"SL MODIFY FAILED {pos.pair}")
+                        retry_exits.append(pos.pair)
             remaining.append(pos)
 
         # ---- 2. entries ----------------------------------------------------
@@ -319,15 +381,24 @@ class FxTrendRunner:
             for c, s in currency_legs(pos.pair, pos.side).items():
                 net[c] = net.get(c, 0) + s
 
-        def skip(pair, why):
-            logger.info("%s skipped: %s", pair, why)
-            self._event("skip", f"{pair} entry skipped: {why}", pair)
+        def skip(pair, why, key=None):
+            if self._first_time("skip", latest_bar, pair, key or why):
+                logger.info("%s skipped: %s", pair, why)
+                self._event("skip", f"{pair} entry skipped: {why}", pair)
+
+        def later(pair, why, key):
+            """A temporary blocker: try again on the next poll while the window is open."""
+            if entry_window_open:
+                retry_entries.append(pair)
+                skip(pair, why + " (will retry)", key)
+            else:
+                skip(pair, why + f" (gave up after {cfg.entry_retry_hours:g}h)", key + "_final")
 
         if not halted:
             for pair, row in rows.items():
                 want = int(row["signal"])
-                if want == 0 or pair in open_pairs:
-                    continue
+                if want == 0 or pair in open_pairs or pair in pending["opened"]:
+                    continue                  # "opened": no second trade on the same bar
                 if len(open_pairs) >= cfg.max_open_positions:
                     skip(pair, "max open positions reached")
                     continue
@@ -337,10 +408,10 @@ class FxTrendRunner:
                     continue
                 q = self.broker.quote(pair)
                 if q is None:
-                    skip(pair, "no quote")
+                    later(pair, "no quote", "quote")
                     continue
                 if q.spread_pips > cfg.max_spread_pips:
-                    skip(pair, f"spread {q.spread_pips:.1f} pips > {cfg.max_spread_pips}")
+                    later(pair, f"spread {q.spread_pips:.1f} pips > {cfg.max_spread_pips}", "spread")
                     continue
                 entry = q.ask if want > 0 else q.bid
                 stop = initial_stop(want, entry, row["atr"], p.atr_stop_mult)
@@ -350,18 +421,32 @@ class FxTrendRunner:
                 if lots <= 0:
                     skip(pair, "risk-sized lot below broker minimum")
                     continue
-                self._act("open", pair, f"OPEN {pair} {'LONG' if want > 0 else 'SHORT'} {lots} lots "
-                                        f"@~{entry:.5f} SL {stop:.5f} (risk {risk_pct:g}%)")
-                if not cfg.dry_run and self.broker.open(pair, want, lots, stop) is None:
-                    self.notify(f"FX trend bot: ORDER FAILED {pair}")
-                    self._event("order", f"OPEN FAILED {pair}", pair, "ERROR")
+                if not entry_window_open:     # only reachable while an exit is still being retried
+                    skip(pair, f"entry window of {cfg.entry_retry_hours:g}h has passed", "late")
                     continue
+                if self._first_time("open", latest_bar, pair):
+                    self._act("open", pair, f"OPEN {pair} {'LONG' if want > 0 else 'SHORT'} {lots} lots "
+                                            f"@~{entry:.5f} SL {stop:.5f} (risk {risk_pct:g}%)")
+                if not cfg.dry_run and self.broker.open(pair, want, lots, stop) is None:
+                    self._failed(latest_bar, pair, f"OPEN FAILED {pair}")
+                    retry_entries.append(pair)
+                    continue
+                # Saved at once: a crash or retry must not buy this bar a second time.
+                pending["opened"].append(pair)
+                state["pending"] = pending
+                _save(state_path, state)
                 summary["actions"].append(("open", pair))
                 open_pairs.add(pair)
                 for c, s in legs.items():
                     net[c] = net.get(c, 0) + s
 
         # ---- persist ------------------------------------------------------
+        if retry_exits or (retry_entries and entry_window_open):
+            state["pending"] = pending         # last_bar stays unchanged: next poll tries again
+            _save(state_path, state)
+            summary.update(skipped="retry_pending", retry=retry_exits + retry_entries, equity=equity)
+            return summary
+        state.pop("pending", None)
         self.journal.add_cycle(latest_bar, equity, daily_pct, weekly_pct, halted, len(open_pairs),
                                "halted" if halted else "ok")
         state.update(last_bar=latest_bar, prev_equity=equity,

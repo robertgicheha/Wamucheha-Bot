@@ -37,6 +37,7 @@ fx_trend:
     # the dashboard snapshot and probes ONE bar; the full analysis only runs when
     # a new daily bar has closed (idempotent: at most once per bar).
     poll_seconds: 60
+    entry_retry_hours: 6   # keep retrying an entry blocked by a wide spread or a rejected order
     heartbeat_file: data/fx_trend_heartbeat.json
     kill_file: data/fx_trend.KILL
     state_file: data/fx_trend_state.json

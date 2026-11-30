@@ -44,6 +44,10 @@ class Quote:
         return (self.ask - self.bid) / self.pip if self.pip else 0.0
 
 
+class BrokerUnavailable(RuntimeError):
+    """The terminal cannot answer, or answers for the wrong account. Never trade on this."""
+
+
 class Broker(Protocol):
     def connect(self) -> bool: ...
     def is_demo(self) -> bool: ...
@@ -66,6 +70,7 @@ class MT5Broker:
                  server: str = "", deviation: int = 20):
         self.magic, self.suffix, self.deviation = magic, suffix, deviation
         self.login, self.password, self.server = login, password, server
+        self._account: tuple | None = None      # (login, server) the bot started on
 
     # -- helpers -----------------------------------------------------------
     def _sym(self, pair: str) -> str:
@@ -104,6 +109,25 @@ class MT5Broker:
             return False
         return True
 
+    def ensure_ready(self) -> None:
+        """Reconnect if the terminal dropped, and refuse to continue if its account changed
+        (someone logged the terminal into another, possibly real-money, account)."""
+        mt5 = get_mt5()
+        info = mt5.account_info()
+        if info is None:
+            logger.warning("MT5 not answering, reconnecting: %s", mt5.last_error())
+            if not self.connect():
+                raise BrokerUnavailable("MT5 terminal is not reachable")
+            info = mt5.account_info()
+            if info is None:
+                raise BrokerUnavailable("MT5 terminal gives no account information")
+        account = (int(info.login), info.server)
+        if self._account is None:
+            self._account = account
+        elif account != self._account:
+            raise BrokerUnavailable(f"MT5 account changed from {self._account[0]} to {account[0]}: "
+                                    f"no orders until it is switched back or the bot is restarted")
+
     def shutdown(self) -> None:
         try:
             get_mt5().shutdown()
@@ -117,7 +141,9 @@ class MT5Broker:
 
     def equity(self) -> float:
         info = get_mt5().account_info()
-        return float(info.equity) if info else 0.0
+        if not info:
+            raise BrokerUnavailable("MT5 gives no account information")   # 0.0 would look like a -100% day
+        return float(info.equity)
 
     def account_summary(self) -> dict:
         info = get_mt5().account_info()
@@ -142,7 +168,9 @@ class MT5Broker:
         """Round-trips (entry deal + exit deal) for this bot's magic number."""
         mt5 = get_mt5()
         from datetime import timedelta
-        deals = mt5.history_deals_get(since, datetime.now(timezone.utc) + timedelta(days=1)) or ()
+        deals = mt5.history_deals_get(since, datetime.now(timezone.utc) + timedelta(days=1))
+        if deals is None:
+            raise BrokerUnavailable(f"MT5 history_deals_get failed: {mt5.last_error()}")
         by_pos: dict[int, list] = {}
         for d in deals:
             if getattr(d, "magic", None) == self.magic and getattr(d, "position_id", 0):
@@ -181,7 +209,10 @@ class MT5Broker:
     def positions(self) -> list[Position]:
         mt5 = get_mt5()
         out = []
-        for p in mt5.positions_get() or ():
+        open_positions = mt5.positions_get()
+        if open_positions is None:      # an error, NOT "flat": acting on it could double a trade
+            raise BrokerUnavailable(f"MT5 positions_get failed: {mt5.last_error()}")
+        for p in open_positions:
             if getattr(p, "magic", None) != self.magic:
                 continue
             side = 1 if p.type == mt5.POSITION_TYPE_BUY else -1
@@ -236,7 +267,8 @@ class MT5Broker:
             "type_filling": self._filling(mt5, info),
         }
         res = mt5.order_send(req)
-        if res is None or res.retcode != mt5.TRADE_RETCODE_DONE:
+        partial = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
+        if res is None or res.retcode not in (mt5.TRADE_RETCODE_DONE, partial):
             logger.error("order_send failed %s %s: %s", sym, side, getattr(res, "comment", res))
             return None
         return int(getattr(res, "order", 0) or 0)

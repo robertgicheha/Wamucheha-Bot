@@ -32,6 +32,7 @@ sys.path.append(str(ROOT))
 from core import auto_train
 from core.fx_trend_broker import MT5Broker
 from core.fx_trend_runner import FxTrendRunner, RunnerConfig
+from core.single_instance import acquire_lock
 from strategy.fx_trend import TrendParams
 
 log = logging.getLogger("fx_trend_bot")
@@ -102,12 +103,18 @@ def main():
         max_spread_pips=rk["max_spread_pips"], max_lots_per_order=rk["max_lots_per_order"],
         max_consecutive_losses=rk.get("max_consecutive_losses", 0),
         loss_streak_reset=str(rk.get("loss_streak_reset") or ""),
+        entry_retry_hours=sch.get("entry_retry_hours", 6),
         kill_file=sch["kill_file"], state_file=sch["state_file"],
         snapshot_file=sch.get("snapshot_file", "data/fx_trend_snapshot.json"),
         journal_file=sch.get("journal_file", "data/fx_trend.db"),
     )
     if y.get("dry_run") is False and not args.send_orders:
         log.info("config says dry_run=false but --send-orders not passed: staying in dry-run.")
+
+    lock = acquire_lock(ROOT / "data" / "fx_trend.lock")
+    if lock is None:
+        log.error("another copy of this bot is already running from this folder.")
+        sys.exit("another copy of this bot is already running from this folder.")
 
     broker = MT5Broker(
         magic=y["magic"], suffix=y.get("symbol_suffix", ""),
@@ -141,7 +148,9 @@ def main():
     log.info(msg)
     notify(msg)
     runner._event("lifecycle", msg)
+    last_error = ("", 0.0)
     try:
+        broker.ensure_ready()      # remember which account we started on
         while True:
             if stop_file.exists():
                 log.info("STOP file found: exiting, positions left open.")
@@ -150,15 +159,23 @@ def main():
             try:
                 result = runner.tick()
             except Exception as e:  # never die silently, never die from one bad cycle
-                log.exception("cycle failed")
-                runner._event("error", f"cycle failed: {e}", level="ERROR")
-                notify(f"CYCLE ERROR: {e}")
+                # An outage fails every poll: report it once, then hourly.
+                if str(e) != last_error[0] or time.time() - last_error[1] > 3600:
+                    last_error = (str(e), time.time())
+                    log.exception("cycle failed")
+                    runner._event("error", f"cycle failed: {e}", level="ERROR")
+                    notify(f"CYCLE ERROR: {e}")
                 result = {"skipped": "error"}
-            hb.parent.mkdir(parents=True, exist_ok=True)
-            hb.write_text(json.dumps({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                                      "pid": os.getpid(), "mode": "dry_run" if cfg.dry_run else "orders",
-                                      "last_result": result.get("skipped") or "acted",
-                                      "equity": result.get("equity")}))
+            try:      # a locked or full disk must not stop the trading loop
+                hb.parent.mkdir(parents=True, exist_ok=True)
+                tmp = hb.with_suffix(".json.tmp")
+                tmp.write_text(json.dumps({"ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                           "pid": os.getpid(), "mode": "dry_run" if cfg.dry_run else "orders",
+                                           "last_result": result.get("skipped") or "acted",
+                                           "equity": result.get("equity")}))
+                tmp.replace(hb)
+            except OSError as e:
+                log.warning("heartbeat not written: %s", e)
             if result.get("skipped") == "kill_switch" or args.once:
                 break
             trainer.poll()      # starts or collects a background retraining run when one is due

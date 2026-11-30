@@ -53,6 +53,7 @@ from reporting.hourly_report import HourlyReporter
 from reporting.session_report import SessionReporter
 from reporting.trade_digest import TradeDigest
 from core import demo_evaluation
+from core.single_instance import acquire_lock
 from core.market_intelligence import MarketIntelligence
 
 load_dotenv()
@@ -297,7 +298,14 @@ def sync_demo_balance(state, tolerance_pct: float = 0.5):
         return None
 
 
+RESTART_EXIT_CODE = 3      # "start me again": keep-alive and systemd/Docker relaunch on it
+
+
 def main():
+    lock = acquire_lock("data/engine.lock")
+    if lock is None:
+        sys.exit("Another engine is already running from this folder.")
+    main._lock = lock          # held for the life of the process
     notifier = build_notifier()
     notifier.start_background_delivery()     # a slow alert server must not delay trading
     state = StateManager(
@@ -435,6 +443,7 @@ def main():
                 if is_demo:
                     mt5_demo_orders = True
                     mt5_exec.dry_run = False
+                    mt5_exec.require_demo = True
                     mt5_exec.allow_min_lot = True
                 else:
                     print("  MT5_DEMO_ORDERS ignored: the broker says this is NOT a demo account, "
@@ -575,7 +584,9 @@ def main():
             try:
                 px = feed_router.latest_price(pos["symbol"])
                 ex.close_trade(pos["client_order_id"], px, reason)
-                closed += 1
+                # close_trade keeps the position when the broker refuses: count real closes only.
+                if pos["client_order_id"] not in {p["client_order_id"] for p in state.get_open_positions()}:
+                    closed += 1
             except Exception as e:
                 print(f"Kill switch: could not close {pos['symbol']}: {e}")
         return closed
@@ -611,8 +622,11 @@ def main():
                 state.update_risk_state(trading_halted=1,
                                         halt_reason=f"KILL SWITCH ({cmd.get('by')})")
                 closed = close_all_positions("kill_switch") if args.get("close_positions") else 0
+                left = len(state.get_open_positions()) if args.get("close_positions") else 0
                 notifier.notify("kill_switch", f"KILL SWITCH engaged by {cmd.get('by')}. "
-                                f"{closed} position(s) closed.", priority="high")
+                                f"{closed} position(s) closed."
+                                + (f" WARNING: {left} STILL OPEN, close them in the broker now."
+                                   if left else ""), priority="high")
             elif verb == "dry_run":
                 forced_dry = True
                 for ex in executors.values():
@@ -657,17 +671,18 @@ def main():
             elif verb == "stop":
                 heartbeat.beat(health="stopped", force=True)
                 print("Dashboard requested stop; exiting.")
-                return True
+                return 0
             elif verb == "restart":
                 heartbeat.beat(health="restarting", force=True)
                 print("Dashboard requested restart; exiting for supervisor to relaunch.")
-                return True
+                return RESTART_EXIT_CODE
         publish_mode()
-        return False
+        return None
 
     while True:
-        if apply_dashboard_commands():
-            sys.exit(0)
+        exit_code = apply_dashboard_commands()
+        if exit_code is not None:
+            sys.exit(exit_code)
         risk_state = state.get_risk_state()
 
         # Liveness first, and unconditionally. A halted bot is still a running
@@ -685,6 +700,13 @@ def main():
             trade_digest.maybe_digest()
         except Exception as e:
             print(f"Trade digest error: {e}")
+
+        # A restarted MT5 terminal must not leave the engine blind until someone notices.
+        if "mt5" in executors:
+            try:
+                executors["mt5"].ensure_connected()
+            except Exception as e:
+                print(f"MT5 reconnect error: {e}")
 
         # Also while halted: broker-side stops can fire at any time and must be counted.
         for ex in executors.values():
