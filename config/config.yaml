@@ -132,7 +132,7 @@ execution:
   # DEMO ONLY: true lets the 15-minute strategy trade the markets above (and during "risk-off")
   # so you can measure it. It applies only to MT5 orders on an account the broker reports as
   # demo; live money keeps both blocks. Loss limits stay on. Set false when you have your answer.
-  demo_evaluation: true
+  demo_evaluation: false
   # MT5's minimum order is 0.01 lot (~$1,000 EURUSD, ~$4,000 gold) — far above
   # max_position_pct of a small trading balance. false: skip such trades.
   # true: trade the minimum lot anyway (only sensible on a demo account).

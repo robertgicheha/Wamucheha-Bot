@@ -522,3 +522,14 @@ few seconds and records it in `data/control/audit.jsonl`.
 - **Restart** makes the engine exit cleanly so the supervisor relaunches it.
 - Engine errors (anything printed with "error/failed/exception", plus uncaught
   exceptions) are copied to `data/logs/errors.log` (5 MB cap) for the Errors tab.
+
+### Trading amount and `.env` from the Control tab
+
+* **Trading amount**: type a new USD amount and confirm with `SET`. The engine applies it within
+  seconds, only while no position is open (otherwise it refuses and alerts you). Every trade
+  risks `max_position_pct` of this amount. While `LIVE_TRADING=true` the dashboard accepts at most $1,000.
+* **Environment (.env)**: edit, add or remove settings. Secrets are masked and never sent to the
+  browser; replacing one needs `SAVE`. Comments and order are kept, the previous file is kept
+  as `.env.previous`, and changes apply after the engine and dashboard restart.
+  `LIVE_TRADING` and `DASHBOARD_SECRET_KEY` are locked: edit them on the server.
+  `DASHBOARD_READONLY=true` disables all editing.

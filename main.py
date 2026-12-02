@@ -638,6 +638,26 @@ def main():
                         ex.dry_run = True
                 notifier.notify("mode_change", "Dashboard switched the engine to DRY-RUN "
                                 "(simulated orders).", priority="high")
+            elif verb == "set_balance":
+                try:
+                    amount = float(args.get("amount"))
+                except (TypeError, ValueError):
+                    amount = 0.0
+                if not (0 < amount <= 1_000_000):
+                    print(f"set_balance refused: invalid amount {args.get('amount')!r}.")
+                    control_channel.append_audit({**cmd, "command": "set_balance REFUSED (bad amount)"})
+                elif state.get_open_positions():
+                    print("set_balance refused: close open positions first (it would distort P&L).")
+                    notifier.notify("mode_change", "Trading amount NOT changed: a position is open. "
+                                    "Try again when it is closed.", priority="high")
+                    control_channel.append_audit({**cmd, "command": "set_balance REFUSED (position open)"})
+                else:
+                    state.update_risk_state(trading_balance=amount, peak_balance=amount,
+                                            payout_baseline=amount, daily_pnl=0.0)
+                    CONFIG["account"]["trading_balance"] = amount
+                    notifier.update_start_balance(amount)
+                    notifier.notify("mode_change", f"Trading amount set to ${amount:,.2f} from the dashboard.",
+                                    priority="high")
             elif verb == "dry_test":
                 def _sig(symbol):
                     return get_strategy_signal(

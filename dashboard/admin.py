@@ -21,7 +21,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from core import control_channel, dry_test
+from core import control_channel, dry_test, env_file
 from dashboard import market_data
 from core.log_redact import redact
 from core.state_manager import SNAPSHOT_PATH
@@ -350,10 +350,11 @@ class ControlBody(BaseModel):
     confirm: str = ""
     note: str = ""
     close_positions: bool = False
+    amount: float | None = None
 
 
 # verbs that need the operator to type a word: a mis-click must not do these
-_CONFIRM_WORD = {"restart": "restart", "standby": "standby", "stop": "stop", "kill": "KILL", "test_trade": "TEST"}
+_CONFIRM_WORD = {"restart": "restart", "standby": "standby", "stop": "stop", "kill": "KILL", "test_trade": "TEST", "set_balance": "SET"}
 
 
 @router.post("/control")
@@ -366,6 +367,12 @@ def control(body: ControlBody, request: Request, _=Depends(require_control_key))
     args = {}
     if body.command == "test_trade" and not _read_json(HEARTBEAT).get("mt5_demo"):
         raise HTTPException(409, "test trades are only available while the engine is in MT5 demo mode")
+    if body.command == "set_balance":
+        if body.amount is None or not (0 < body.amount <= 1_000_000):
+            raise HTTPException(400, "amount must be more than 0 and at most 1,000,000 (USD)")
+        if os.environ.get("LIVE_TRADING", "false").lower() == "true" and body.amount > 1000:
+            raise HTTPException(400, "live trading: amounts above $1,000 must be set in .env on the server")
+        args["amount"] = round(float(body.amount), 2)
     if body.command == "kill":
         args["close_positions"] = bool(body.close_positions)
     if body.command == "resume" and _read_json(HEARTBEAT).get("kill_switch"):
@@ -379,6 +386,54 @@ def control(body: ControlBody, request: Request, _=Depends(require_control_key))
             "note": "The engine applies this on its next loop tick (seconds). If the engine "
                     f"is offline the command is discarded after "
                     f"{control_channel.MAX_COMMAND_AGE_SECONDS // 60} minutes."}
+
+
+# ---------- .env editor ----------
+class EnvBody(BaseModel):
+    key: str
+    value: str = ""
+    confirm: str = ""
+
+
+@router.get("/env", dependencies=[Depends(require_key)])
+def env_view():
+    """The .env entries. Secrets are masked: the browser never receives them in full."""
+    return {"entries": env_file.view(), "restart_needed_note":
+            "Changes are saved to the file now but only take effect after the engine (and this "
+            "dashboard) restart."}
+
+
+@router.post("/env")
+def env_set(body: EnvBody, request: Request, _=Depends(require_control_key)):
+    why = env_file.validate(body.key, body.value)
+    if why:
+        raise HTTPException(400, why)
+    if env_file.is_secret(body.key) and body.confirm != "SAVE":
+        raise HTTPException(400, "type 'SAVE' to confirm changing a secret")
+    try:
+        r = env_file.set_value(body.key, body.value)
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+    who = f"dashboard@{request.client.host if request.client else '?'}"
+    # the audit trail records the key name only, never the value
+    control_channel.append_audit({"command": f"env set {body.key}" + (" (new)" if r["added"] else ""),
+                                  "by": who, "id": "env"})
+    return {**r, "note": "Saved. Restart the engine for it to take effect." if r["changed"] else "No change."}
+
+
+@router.delete("/env/{key}")
+def env_delete(key: str, request: Request, confirm: str = "", _=Depends(require_control_key)):
+    if confirm != "DELETE":
+        raise HTTPException(400, "type 'DELETE' to confirm")
+    try:
+        found = env_file.remove_key(key)
+    except (ValueError, OSError) as e:
+        raise HTTPException(400, str(e))
+    if not found:
+        raise HTTPException(404, "no such key")
+    who = f"dashboard@{request.client.host if request.client else '?'}"
+    control_channel.append_audit({"command": f"env delete {key}", "by": who, "id": "env"})
+    return {"deleted": True}
 
 
 # ---------- start the engine (native runs) ----------

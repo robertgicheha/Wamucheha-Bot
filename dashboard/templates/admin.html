@@ -277,6 +277,18 @@ h2.sec:first-child{margin-top:0}
    <div class="card"><h3>Restart</h3><p class="sub">Engine exits cleanly and the supervisor (Docker/systemd) relaunches it. Natively there is no supervisor, so use Stop then Start.</p><button class="act danger" data-cmd="restart">Restart</button></div>
    <div class="card"><h3>Stop</h3><p class="sub">Ends the engine process. Under Docker/systemd it will be relaunched; use Standby there instead.</p><button class="act danger" data-cmd="stop">Stop</button></div>
   </div>
+  <h2 class="sec">Trading amount</h2>
+  <div class="grid cards-wide">
+   <div class="card"><h3>Amount the bot trades with</h3>
+    <p class="sub">Now: <b id="amt-now">–</b>. Each trade risks <b id="amt-pct">–</b> of this amount, so changing it changes every trade size. Applied by the engine within seconds, and only while <b>no position is open</b>. Profits already flagged for payout are not affected.</p>
+    <label class="sub">New amount (USD) <input type="number" id="amt-new" min="1" step="1" style="width:110px"></label>
+    <button class="act" id="amt-set">Set amount</button>
+    <p class="sub" id="amt-msg"></p></div>
+  </div>
+  <h2 class="sec">Environment (.env)</h2>
+  <div class="card"><p class="sub">The settings file the bot and this dashboard read at start-up. Secrets are masked: type a new value to replace one, it is never shown back. Changes are saved at once but only take effect after a <b>restart</b> of the engine (and the dashboard). A copy of the previous file is kept as <code>.env.previous</code>. Real trading (<code>LIVE_TRADING</code>) and the dashboard password are locked here on purpose.</p>
+   <button class="act" id="env-reload">Reload</button> <button class="act" id="env-add">Add a setting</button>
+   <div class="scroll" id="envbox" style="margin-top:10px"></div></div>
   <h2 class="sec">Safety</h2>
   <div class="grid cards-wide">
    <div class="card" style="border-color:var(--bad)"><h3>Kill switch</h3><p class="sub">Immediately stops all trading and LOCKS it: a normal resume is refused until you type <b>release</b>.</p><label class="sub"><input type="checkbox" id="kill-close"> also close every open position at market</label><br><br><button class="act kill" data-cmd="kill">KILL SWITCH</button></div>
@@ -678,7 +690,57 @@ async function loadControl() {
   put("#audit", table(a.entries, [{h: "When", f: r => new Date(r.executed_at * 1000).toLocaleString()}, {h: "Command", k: "command"}, {h: "By", k: "by"}]));
   renderDryTest(d);
   $("#cfg").textContent = JSON.stringify(c, null, 2);
+  loadAmount(o, c);
+  if (!$("#envbox").dataset.ready) loadEnv().catch(() => {});      // not on every refresh: it would wipe what you are typing
 }
+
+/* ---------- trading amount + .env editor ---------- */
+async function loadAmount(o, cf) {
+  const c = (o || T.ov || {}).capital || {};
+  $("#amt-now").textContent = c.balance_now == null ? "–" : usd(c.balance_now);
+  if (cf) $("#amt-pct").textContent = (cf.risk || {}).max_position_pct + "%";
+}
+$("#amt-set").onclick = async () => {
+  const v = parseFloat($("#amt-new").value);
+  if (!(v > 0)) return toast("Enter an amount above 0.");
+  if (prompt(`Set the trading amount to ${usd(v)}?
+Type "SET" to confirm:`) !== "SET") return toast("Cancelled.");
+  try { await sendCmd("set_balance", {amount: v, confirm: "SET"}); $("#amt-msg").textContent = "Sent. If a position is open the engine will refuse and alert you."; }
+  catch (e) { toast("Failed: " + e.message); }
+};
+async function envSave(key, value, isSecret) {
+  let confirm = "";
+  if (isSecret) { confirm = prompt(`Replace the secret ${key}?
+Type "SAVE" to confirm:`) || ""; if (confirm !== "SAVE") return toast("Cancelled."); }
+  try { const r = await api("/env", {method: "POST", body: JSON.stringify({key, value, confirm})}); toast(key + ": " + r.note); await loadEnv(); }
+  catch (e) { toast("Not saved: " + e.message); }
+}
+async function loadEnv() {
+  const d = await api("/env"), box = $("#envbox");
+  const t = el("table"), hr = el("tr");
+  ["Setting", "Value", "Note", ""].forEach(h => hr.append(el("th", {textContent: h}))); t.append(hr);
+  d.entries.forEach(e => {
+    const inp = el("input", {type: e.secret ? "password" : "text", value: e.secret ? "" : e.value, placeholder: e.secret ? (e.set ? e.value + " (set)" : "(empty)") : "", disabled: e.locked, autocomplete: "off"});
+    inp.style.cssText = "width:100%;min-width:140px;background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:6px;padding:5px 8px;font:inherit";
+    const save = el("button", {className: "act", textContent: "Save", disabled: e.locked, onclick: () => { if (e.secret && inp.value === "") return toast("Type the new value first."); envSave(e.key, inp.value, e.secret); }});
+    const del = el("button", {className: "act danger", textContent: "Remove", disabled: e.locked, onclick: async () => {
+      if (prompt(`Remove ${e.key} from .env?
+Type "DELETE" to confirm:`) !== "DELETE") return toast("Cancelled.");
+      try { await api("/env/" + encodeURIComponent(e.key) + "?confirm=DELETE", {method: "DELETE"}); toast(e.key + " removed. Restart to apply."); await loadEnv(); } catch (x) { toast("Failed: " + x.message); } }});
+    const note = e.locked ? "locked: " + e.why_locked : e.note;
+    const tr = el("tr", {}, el("td", {textContent: e.key}), el("td", {}, inp), el("td", {textContent: note, className: "sub"}), el("td", {}, save, " ", del));
+    t.append(tr);
+  });
+  box.replaceChildren(t); box.dataset.ready = "1";
+}
+$("#env-reload").onclick = () => loadEnv().catch(e => toast("Failed: " + e.message));
+$("#env-add").onclick = async () => {
+  const key = (prompt("Name of the new setting (UPPER_CASE_WITH_UNDERSCORES):") || "").trim();
+  if (!key) return;
+  const value = prompt(`Value for ${key}:`);
+  if (value === null) return;
+  await envSave(key, value, /PASSWORD|PASSPHRASE|SECRET|TOKEN|KEY|LOGIN|URL|WEBHOOK|SEED|PRIVATE/i.test(key));
+};
 const LOADERS = {overview: loadOverview, trades: loadTrades, analysis: loadAnalysis, predict: loadProjection, errors: loadErrors, logs: () => loadLogs(false), signals: loadSignals, control: loadControl};
 
 async function refresh() {
@@ -715,7 +777,7 @@ async function sendCmd(cmd, extra = {}) {
   const r = await api("/control", {method: "POST", body: JSON.stringify({command: cmd, ...extra})});
   toast(r.note); setTimeout(refresh, 2500); return r;
 }
-const TYPED = {restart: "restart", standby: "standby", stop: "stop", kill: "KILL", test_trade: "TEST"};
+const TYPED = {restart: "restart", standby: "standby", stop: "stop", kill: "KILL", test_trade: "TEST", set_balance: "SET"};
 document.querySelectorAll("[data-cmd]").forEach(b => b.onclick = async () => {
   const cmd = b.dataset.cmd; let confirm = "", extra = {};
   try {

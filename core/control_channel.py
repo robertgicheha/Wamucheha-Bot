@@ -24,6 +24,8 @@ Verbs:
            turns real trading ON: going live needs LIVE_TRADING=true in .env + restart.
   test_trade  DEMO ONLY: open one minimum-size gold order through the normal order path to
            prove demo orders reach the dashboard. Refused unless the engine is in MT5 demo mode.
+  set_balance  set the capital the bot trades with (args.amount, USD). Refused by the engine while a
+           position is open. Position size is a % of this balance.
   dry_test one-shot self-test (connectivity, data, signals) that places no orders;
            result lands in data/control/dry_test.json
 """
@@ -35,7 +37,7 @@ from pathlib import Path
 
 CONTROL_DIR = Path(os.environ.get("CONTROL_DIR",
                                   Path(__file__).parent.parent / "data" / "control"))
-ALLOWED_COMMANDS = {"halt", "resume", "standby", "restart", "kill", "stop", "dry_run", "dry_test", "test_trade"}
+ALLOWED_COMMANDS = {"halt", "resume", "standby", "restart", "kill", "stop", "dry_run", "dry_test", "test_trade", "set_balance"}
 MAX_COMMAND_AGE_SECONDS = 600   # a command queued while the engine was down must not
                                 # fire minutes later on an unrelated boot
 
@@ -50,7 +52,7 @@ def send_command(command: str, by: str = "dashboard", note: str = "", args: dict
         raise ValueError(f"unknown command {command!r}")
     payload = {"id": uuid.uuid4().hex[:12], "command": command, "by": by,
                "note": note[:200], "ts": time.time(),
-               "args": {k: v for k, v in (args or {}).items() if isinstance(v, (bool, int, str))}}
+               "args": {k: v for k, v in (args or {}).items() if isinstance(v, (bool, int, float, str))}}
     d = _dir()
     tmp = d / f".{payload['id']}.tmp"
     tmp.write_text(json.dumps(payload))
